@@ -55,8 +55,9 @@ set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 env_set MINIO_DATA_DIR "$MINIO_DIR"   # vide : volume Docker (étape « Stockage des médias »)
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
-# Places GPU (NVENC) en plus des places CPU : option ou réponse > valeur en place > auto (4 avec un GPU, 0 sinon).
-if [ -n "$FFMPEG_GPU_MAX" ] || [ -z "$(env_get FFMPEG_MAX_GPU_CONTAINERS)" ]; then
+# Places GPU (NVENC) en plus des places CPU : option ou réponse > valeur en place > auto (6 avec un GPU, 0 sinon ; .env neuf :
+# le 0 de .env.example n'est pas un choix).
+if [ -n "$FFMPEG_GPU_MAX" ] || [ "$NEW_ENV" = 1 ] || [ -z "$(env_get FFMPEG_MAX_GPU_CONTAINERS)" ]; then
   env_set FFMPEG_MAX_GPU_CONTAINERS "$(gpu_places "${FFMPEG_GPU_MAX:-auto}")"
 fi
 # CPU par conteneur FFmpeg : option > choix mémorisé > auto. Auto : CPU du serveur ÷ places, par pas de 0,5, entre 1

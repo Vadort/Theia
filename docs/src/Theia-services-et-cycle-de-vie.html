@@ -661,7 +661,7 @@ footer{font-size:8.5pt}
       <tr><td><b>redis</b></td><td>384 Mo</td><td>—</td><td><code>REDIS_MEMORY</code></td></tr>
     </tbody>
   </table></div>
-  <p><b>Travaux média en parallèle.</b> <code>FFMPEG_MAX_CONTAINERS</code> fixe le nombre de places sur le processeur (4 par défaut, 12 au plus) et <code>FFMPEG_MAX_GPU_CONTAINERS</code> celles sur la carte graphique, en plus (8 au plus). À priorité égale, le job le plus ancien passe d'abord ; proxys, vignettes et formes d'onde des médias déposés ont 30 min d'avance sur les briques. Si des vidéos longues occupent toutes les places, les courtes attendent. Sur un serveur puissant, augmentez ces deux nombres.</p>
+  <p><b>Travaux média en parallèle.</b> <code>FFMPEG_MAX_CONTAINERS</code> fixe le nombre de places sur le processeur (4 par défaut, 12 au plus) et <code>FFMPEG_MAX_GPU_CONTAINERS</code> celles sur la carte graphique, en plus (6 par défaut, 8 au plus, moins si la mémoire du serveur ne suffit pas). À priorité égale, le job le plus ancien passe d'abord ; proxys, vignettes et formes d'onde des médias déposés ont 30 min d'avance sur les briques. Si des vidéos longues occupent toutes les places, les courtes attendent. Sur un serveur puissant, augmentez ces deux nombres.</p>
   <p><b>Droits sur les dossiers.</b> Ils ne sont calculés que là où un droit est posé ; les sous-dossiers reprennent ceux de leur parent. Avec 3 501 dossiers, juste après un changement : page Dossiers 306 → 86 ms, Jobs 157 → 58 ms, Ingest 185 → 62 ms.</p>
 </div></section>
 

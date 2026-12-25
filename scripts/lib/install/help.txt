@@ -19,7 +19,7 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
                            pour tout le cluster en Swarm
-  --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 4 si un
+  --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 6 si un
                            GPU NVIDIA est utilisable, 0 avec --no-gpu) ; ils prennent peu de CPU (décodage, filtres
                            et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et

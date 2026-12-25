@@ -56,7 +56,13 @@ elle est utilisable et utile pour ce fichier, sinon le processeur.
 | Ce qui limite | le nombre de cœurs | les sessions et la mémoire de la carte | la mémoire de la carte |
 | Si la carte échoue | — | refait entièrement sur le processeur | la brique échoue : la carte est obligatoire |
 
-Avec 4 cœurs, une carte NVIDIA et 4 places de chaque sorte : jusqu'à **8 conteneurs**.
+**Combien de places**
+
+Par défaut, avec une carte NVIDIA : 4 places CPU et 6 places GPU, soit jusqu'à **10 conteneurs** (12 au plus en tout).
+
+La mémoire peut réduire ce nombre : Theia ne réserve jamais plus de 80 % de celle du serveur. Il faut donc
+`(places CPU + places GPU) × FFMPEG_CONTAINER_MEMORY` ≤ 80 % de la mémoire. Avec 1 Go par conteneur, 10 places demandent un serveur de
+13 Go. Sinon le lanceur retire des places GPU et l'écrit dans ses logs (« places GPU ramenées à… »).
 
 **Pour aller plus vite**
 

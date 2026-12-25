@@ -128,7 +128,7 @@ Toutes les variables : [configuration.md](configuration.md). `--set` refuse les 
 | Option | Défaut | Effet |
 |---|---|---|
 | `--ffmpeg-max` | 4 | traitements FFmpeg en même temps, 12 au plus |
-| `--ffmpeg-gpu-max` | 4 avec une carte | places en plus pour la carte NVIDIA, 8 au plus |
+| `--ffmpeg-gpu-max` | 6 avec une carte | places en plus pour la carte NVIDIA, 8 au plus |
 | `--ffmpeg-cpus`, `--ffmpeg-memory` | calculé, 768m | ressources de chaque traitement |
 | `--api-workers`, `--api-memory` | 2, 1g | processus et mémoire de l'API |
 | `--es-heap`, `--pg-memory`, `--minio-memory` | 512m, 512m, 1638m | mémoire de la recherche, de la base et des fichiers |

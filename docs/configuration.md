@@ -120,7 +120,7 @@ Explications : [media-processing.md](media-processing.md#jobs-ffmpeg-en-conteneu
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `FFMPEG_MAX_CONTAINERS` | `4` | places, 12 au plus |
-| `FFMPEG_MAX_GPU_CONTAINERS` | `0` | places en plus pour la carte NVIDIA ; 4 par l'installation s'il y en a une, 8 au plus |
+| `FFMPEG_MAX_GPU_CONTAINERS` | `0` | places en plus pour la carte NVIDIA ; 6 par l'installation s'il y en a une, 8 au plus ; réduites si la mémoire ne suffit pas ([détail](media-processing.md#conteneur-cpu-ou-conteneur-gpu--la-différence)) |
 | `FFMPEG_CONTAINER_CPUS` | `1` | cœurs par conteneur ; calculé à l'installation |
 | `FFMPEG_CONTAINER_CPUS_BURST` | `2` | cœurs qu'un job peut prendre s'ils sont libres |
 | `FFMPEG_CONTAINER_MEMORY` | `768m` | mémoire par conteneur |

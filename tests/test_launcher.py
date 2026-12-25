@@ -418,6 +418,8 @@ def test_gpu_places_bounded_and_off_without_nvenc(monkeypatch):
     assert launcher.gpu_limit == 8                                          # sessions NVENC
     _, small = _gpu_launcher(monkeypatch, cpu="4", gpu="4", mem=4 * 1024 ** 3)
     assert small.gpu_limit == 0                                             # mémoire : 80 % déjà réservés aux places CPU
+    _, twelve = _gpu_launcher(monkeypatch, cpu="4", gpu="6", mem=11939 * 1024 ** 2)     # 12 Go, 768 Mo par conteneur
+    assert twelve.gpu_limit == 6
     monkeypatch.setenv("FFMPEG_NVENC", "off")
     _, off = _gpu_launcher(monkeypatch)
     assert off.gpu_limit == 0 and not off.on_gpu_places(_nvenc_job())       # NVENC désactivé : places CPU comme avant

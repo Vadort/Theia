@@ -82,7 +82,7 @@ CAPACITY=(
   "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
   "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
   "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 12 (12 : limite absolue)|4"
-  "FFMPEG_MAX_GPU_CONTAINERS|FFMPEG_GPU_MAX|conteneurs FFmpeg sur GPU (NVENC) en plus, 0 à 8 ; un ingest en direct en garde un (auto : 4 si GPU NVIDIA, sinon 0)|auto"
+  "FFMPEG_MAX_GPU_CONTAINERS|FFMPEG_GPU_MAX|conteneurs FFmpeg sur GPU (NVENC) en plus, 0 à 8 ; un ingest en direct en garde un (auto : 6 si GPU NVIDIA, sinon 0)|auto"
   "FFMPEG_CPUS|FFMPEG_CPUS_OPT|CPU par conteneur FFmpeg : auto (CPU ÷ places, 1 à 8) ou 0.5 à 16 par pas de 0,5|auto"
   "ES_HEAP|ES_HEAP_OPT|tas Java d'Elasticsearch, ex. 1g (limite du conteneur : le double)|512m"
   "POSTGRES_MEMORY|PG_MEMORY_OPT|limite mémoire de PostgreSQL, ex. 1g (cache réglé en conséquence)|512m"
@@ -98,10 +98,10 @@ capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cl
   done
   printf '%s' "$2"
 }
-gpu_places() {   # gpu_places auto|N : places GPU écrites (auto : 4 si le GPU n'est pas désactivé, sinon 0)
+gpu_places() {   # gpu_places auto|N : places GPU écrites (auto : 6 si le GPU n'est pas désactivé, sinon 0 ; le lanceur réduit si la mémoire du serveur ne suffit pas)
   if [ "$1" != auto ]; then printf '%s' "$1"
   elif [ "${GPU_MODE:-auto}" = off ]; then printf 0
-  else printf 4; fi
+  else printf 6; fi
 }
 setting_ok() { [[ "$2" =~ $(setting_field "$1" 2) ]]; }   # setting_ok CLÉ VALEUR
 capacity_ok() {   # capacity_ok CLÉ VALEUR

@@ -1281,11 +1281,14 @@ def test_capacity_option_not_asked_again(repo, tmp_path):
 
 
 def test_gpu_places_option_and_auto(repo, tmp_path):
-    """Places GPU : auto → 4 avec le GPU, 0 avec --no-gpu ; --ffmpeg-gpu-max N retenu ; valeur hors bornes refusée."""
+    """Places GPU : auto → 6 avec le GPU, 0 avec --no-gpu ; --ffmpeg-gpu-max N retenu ; valeur hors bornes refusée."""
     st = ("--storage-root", str(tmp_path / "st"))
     r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "9", *st)
     assert r.returncode != 0 and "--ffmpeg-gpu-max" in r.stdout + r.stderr
-    r = run(repo, "--no-start", "--yes", "--no-gpu", *st)
+    r = run(repo, "--no-start", "--yes", *st)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "6"
+    r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "auto", "--no-gpu", *st)
     assert r.returncode == 0, r.stdout + r.stderr
     assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "0"
     r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "3", *st)

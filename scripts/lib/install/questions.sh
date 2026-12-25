@@ -237,7 +237,7 @@ ask_gpu() {
   [ "$gpu" != off ] || return 0
   printf '\n\033[1mTraitements sur GPU\033[0m\n'
   if [ -z "$FFMPEG_GPU_MAX" ]; then
-    ask_key "$key" "conteneurs FFmpeg sur GPU par serveur de traitement, en plus de ceux du processeur (auto : 4)" "$(capacity_current "$key" auto)" capacity_ok "auto ou 0 à 8"
+    ask_key "$key" "conteneurs FFmpeg sur GPU par serveur de traitement, en plus de ceux du processeur (auto : 6)" "$(capacity_current "$key" auto)" capacity_ok "auto ou 0 à 8"
     FFMPEG_GPU_MAX=$ANSWER
   fi
   key=FFMPEG_CONTAINER_MEMORY_GPU
