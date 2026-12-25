@@ -57,8 +57,8 @@ class AuxServiceOut(BaseModel):
 
 class FfmpegOut(BaseModel):
     active: int = Field(description="conteneurs FFmpeg en cours (places occupées)")
-    limit: int = Field(description="limite configurée (FFMPEG_MAX_CONTAINERS, ramenée entre 1 et 12)")
-    absolute_max: int = Field(ABSOLUTE_MAX, description="maximum absolu, jamais dépassé")
+    limit: int = Field(description="limite configurée (FFMPEG_MAX_CONTAINERS, places GPU en plus)")
+    absolute_max: int = Field(ABSOLUTE_MAX, description="maximum absolu : 24 par serveur FFmpeg")
     accel: "AccelStateOut | None" = Field(None, description="accélérations GPU (OpenCL, NVENC) et CPU par conteneur, "
                                                              "publiés par le transcoder")
 
@@ -126,6 +126,7 @@ def workers_status(queue: Annotated[TaskQueue, Depends(get_queue)],
     services = [AuxServiceOut(service="ingest", online=ingest_routes.service_online(queue)),
                 AuxServiceOut(service="storage-mounter", online=storage_routes.service_online(queue)),
                 AuxServiceOut(service="workflow", online=_workflow_online(queue))]
-    limit = max(1, min(ABSOLUTE_MAX, get_settings().ffmpeg_max_jobs))
-    return WorkersOut(workers=workers, services=services, ffmpeg=FfmpegOut(active=active, limit=limit, accel=_accel_state(queue)),
+    s = get_settings()
+    limit = max(1, min(ABSOLUTE_MAX * s.ffmpeg_nodes, s.ffmpeg_max_jobs))
+    return WorkersOut(workers=workers, services=services, ffmpeg=FfmpegOut(active=active, limit=limit, absolute_max=ABSOLUTE_MAX * s.ffmpeg_nodes, accel=_accel_state(queue)),
                       checked_at=datetime.now(timezone.utc))

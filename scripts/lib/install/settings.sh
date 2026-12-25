@@ -81,8 +81,8 @@ file_set() {   # file_set FICHIER CLÉ VALEUR : remplace ou ajoute (valeur valid
 CAPACITY=(
   "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
   "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
-  "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 12 (12 : limite absolue)|4"
-  "FFMPEG_MAX_GPU_CONTAINERS|FFMPEG_GPU_MAX|conteneurs FFmpeg sur GPU (NVENC) en plus, 0 à 8 ; un ingest en direct en garde un (auto : 6 si GPU NVIDIA, sinon 0)|auto"
+  "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg sur processeur en même temps, 1 à 24 par serveur (total des workers)|4"
+  "FFMPEG_MAX_GPU_CONTAINERS|FFMPEG_GPU_MAX|conteneurs FFmpeg sur GPU (NVENC) en plus, 0 à 10 ; un ingest en direct en garde un (auto : 6 si GPU NVIDIA, sinon 0)|auto"
   "FFMPEG_CPUS|FFMPEG_CPUS_OPT|CPU par conteneur FFmpeg : auto (CPU ÷ places, 1 à 8) ou 0.5 à 16 par pas de 0,5|auto"
   "ES_HEAP|ES_HEAP_OPT|tas Java d'Elasticsearch, ex. 1g (limite du conteneur : le double)|512m"
   "POSTGRES_MEMORY|PG_MEMORY_OPT|limite mémoire de PostgreSQL, ex. 1g (cache réglé en conséquence)|512m"
@@ -109,8 +109,8 @@ capacity_ok() {   # capacity_ok CLÉ VALEUR
   case $1 in
     API_WORKERS) [[ "$2" =~ ^([1-9]|1[0-6])$ ]] ;;
     API_MEMORY) [ "$2" = auto ] || { mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
-    FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^([1-9]|1[0-2])$ ]] ;;
-    FFMPEG_MAX_GPU_CONTAINERS) [[ "$2" =~ ^(auto|[0-8])$ ]] ;;
+    FFMPEG_MAX_CONTAINERS) ffmpeg_max_ok "$2" ;;
+    FFMPEG_MAX_GPU_CONTAINERS) [[ "$2" =~ ^(auto|[0-9]|10)$ ]] ;;
     FFMPEG_CPUS) valid_cpus "$2" ;;
     ES_HEAP) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 31744 ] ;;
     POSTGRES_MEMORY) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 131072 ] ;;

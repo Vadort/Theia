@@ -546,7 +546,7 @@ Si les jobs sont gardés sans limite (0), leurs fichiers le sont aussi.
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `WORKFLOW_CONCURRENCY` | 4 | étapes en même temps |
-| `WORKFLOW_MEDIA_CONCURRENCY` | 2 | traitements en même temps sur le transcoder |
+| `WORKFLOW_MEDIA_CONCURRENCY` | `auto` | briques en même temps sur chaque transcoder ; `auto` : autant que de places FFmpeg sur le processeur |
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais après une erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | relecture des recherches enregistrées et des planifications |
 | `WORKFLOW_POLL_SECONDS` | 1 | délai de démarrage d'une étape |

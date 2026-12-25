@@ -186,7 +186,8 @@ def test_existing_database_without_env_is_refused(repo):
 
 
 @pytest.mark.parametrize("args, msg", [
-    (["--ffmpeg-max", "13"], "1 à 12"), (["--ffmpeg-max", "0"], "1 à 12"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
+    (["--ffmpeg-max", "25"], "1 à 24"), (["--ffmpeg-max", "0"], "1 à 24"), (["--ffmpeg-gpu-max", "11"], "0 à 10"),
+    (["--worker", "a@h1", "--worker", "a@h2", "--ffmpeg-max", "49"], "1 à 48"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
     (["--ingest-ports", "9000-9200"], "plage"), (["--storage-root", "rel/path"], "chemin absolu"),
     (["--env", "prod; rm -rf /"], "nom simple"), (["--bogus"], "option inconnue"),
 ])
@@ -816,13 +817,17 @@ def mb(v):
 
 
 def test_hardware_advice_matches_measured_worker_and_grows_with_the_machine():
-    """Worker 4 cœurs / 12 Go / GTX 1050 Ti : les réglages validés par les tests de charge ; 24 fils / 32 Go : plus de CPU par conteneur."""
+    """Worker 4 cœurs / 12 Go / GTX 1050 Ti : les réglages validés par les tests de charge ; 24 fils / 32 Go / P4000 : 12 places de 2 CPU et 8 GPU."""
     small, warns = advise(1, 12, 14784, 4, 11939, 4096)
     assert warns == [] and (small["FFMPEG_MAX_CONTAINERS"], small["FFMPEG_MAX_GPU_CONTAINERS"]) == ("4", "6")
     assert (small["FFMPEG_CONTAINER_MEMORY"], small["FFMPEG_CONTAINER_MEMORY_LARGE"]) == ("950m", "2850m")
     assert (small["API_WORKERS"], small["POSTGRES_MEMORY"], small["ES_HEAP"]) == ("4", "2048m", "1024m")
     big, _ = advise(1, 12, 14784, 24, 32000, 8192)
-    assert (big["FFMPEG_MAX_CONTAINERS"], big["FFMPEG_MAX_GPU_CONTAINERS"], big["FFMPEG_CONTAINER_MEMORY"]) == ("6", "6", "2048m")
+    assert (big["FFMPEG_MAX_CONTAINERS"], big["FFMPEG_MAX_GPU_CONTAINERS"], big["FFMPEG_CONTAINER_MEMORY"]) == ("12", "8", "1250m")
+    six, _ = advise(1, 12, 14784, 12, 15900, 8192)                       # 6 cœurs / 12 fils, 16 Go
+    assert (six["FFMPEG_MAX_CONTAINERS"], six["FFMPEG_MAX_GPU_CONTAINERS"], six["FFMPEG_CONTAINER_MEMORY"]) == ("6", "6", "1050m")
+    two, _ = advise(2, 12, 14784, 24, 32000, 8192)                       # deux workers : total des places CPU, places GPU par worker
+    assert (two["FFMPEG_MAX_CONTAINERS"], two["FFMPEG_MAX_GPU_CONTAINERS"]) == ("24", "8")
     assert big["INGEST_CPUS"] == "4" and "INGEST_CPUS" not in small
 
 
@@ -833,7 +838,7 @@ def test_hardware_advice_stays_within_the_limits_of_the_machine(args):
     workers, _, mem, _, ffmem, _ = args
     gpu, per = int(a["FFMPEG_MAX_GPU_CONTAINERS"]), mb(a["FFMPEG_CONTAINER_MEMORY"])
     share = -(-int(a["FFMPEG_MAX_CONTAINERS"]) // max(1, workers))
-    assert 1 <= share and share + gpu <= 12 and int(a["FFMPEG_MAX_CONTAINERS"]) <= 12 and per >= 768
+    assert 1 <= share and share + gpu <= 24 and gpu <= 10 and per >= 768
     if any("mémoire insuffisante" in w for w in warns):
         assert share + gpu == 1 and mem < 9000
     else:
@@ -1318,7 +1323,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", "20"), ("(API_WORKERS)", "4"), ("(API_MEMORY)", ""),
-            ("(FFMPEG_MAX_CONTAINERS)", "13"), ("(FFMPEG_MAX_CONTAINERS)", "6"), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), (GPU_QUESTION, "9"), (GPU_QUESTION, "2"), ("Modifier les durées", "o"), ("(LOGS_RETENTION_DAYS)", "abc"), ("(LOGS_RETENTION_DAYS)", "21"),
+            ("(FFMPEG_MAX_CONTAINERS)", "25"), ("(FFMPEG_MAX_CONTAINERS)", "6"), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), (GPU_QUESTION, "11"), (GPU_QUESTION, "2"), ("Modifier les durées", "o"), ("(LOGS_RETENTION_DAYS)", "abc"), ("(LOGS_RETENTION_DAYS)", "21"),
             ("(AUDIT_RETENTION_DAYS)", ""), ("(JOBS_RETENTION_DAYS)", "60"), ("(PROMETHEUS_RETENTION)", "4w"),
             ("(PROXY_MAX_HEIGHT)", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1365,7 +1370,7 @@ def test_capacity_option_not_asked_again(repo, tmp_path):
 def test_gpu_places_option_and_auto(repo, tmp_path):
     """Places GPU : auto → 6 avec le GPU, 0 avec --no-gpu ; --ffmpeg-gpu-max N retenu ; valeur hors bornes refusée."""
     st = ("--storage-root", str(tmp_path / "st"))
-    r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "9", *st)
+    r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "11", *st)
     assert r.returncode != 0 and "--ffmpeg-gpu-max" in r.stdout + r.stderr
     r = run(repo, "--no-start", "--yes", *st)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -1385,8 +1390,8 @@ def test_gpu_places_are_a_question(repo, tmp_path):
     l'option ni sans GPU."""
     st = ("--no-start", "--storage-root", str(tmp_path / "st"))
     first = [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
-    r = run_tty(repo, [(GPU_QUESTION, "9"), (GPU_QUESTION, "8"), *first], *st)
-    assert r.returncode == 0 and "valeur invalide (auto ou 0 à 8)" in r.stdout, r.stdout
+    r = run_tty(repo, [(GPU_QUESTION, "11"), (GPU_QUESTION, "8"), *first], *st)
+    assert r.returncode == 0 and "valeur invalide (auto ou 0 à 10)" in r.stdout, r.stdout
     assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "8"
     r = run_tty(repo, first, *st)                                                 # Entrée : valeur conservée
     assert r.returncode == 0 and "(FFMPEG_MAX_GPU_CONTAINERS) [8]" in r.stdout, r.stdout
@@ -1584,10 +1589,10 @@ def test_swarm_resources_beat_local_env_and_survive_rerun(repo, tmp_path):
     assert not (root / "pwned").exists()
 
 
-def test_ffmpeg_max_accepts_twelve(repo, tmp_path):
-    r = run(repo, "--no-start", "--ffmpeg-max", "12", "--storage-root", str(tmp_path / "st"))
+def test_ffmpeg_max_accepts_twenty_four(repo, tmp_path):
+    r = run(repo, "--no-start", "--ffmpeg-max", "24", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "12"
+    assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "24"
 
 
 # --- Ingest MXL sous Swarm ------------------------------------------------------------------------------------------

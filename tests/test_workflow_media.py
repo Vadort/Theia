@@ -850,7 +850,7 @@ def test_job_shows_running_again_as_soon_as_it_gets_its_ffmpeg_place():
     runner._step(jid, "transcodage")
     with runner._slot(jid):
         assert details[-1] == "transcodage"
-    assert details == ["transcodage", "en attente d'une place FFmpeg (12 au plus)", "transcodage"]
+    assert details == ["transcodage", "en attente d'une place FFmpeg", "transcodage"]
     assert not job_waiting(SimpleNamespace(status="processing", detail=details[-1]))
     runner._step(jid, "en attente d'une place FFmpeg (lanceur plein)")       # lanceur plein, puis l'encodage avance
     runner._step(jid, progress=30)

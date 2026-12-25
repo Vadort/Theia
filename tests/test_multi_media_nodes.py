@@ -106,6 +106,24 @@ def test_new_places_wait_for_the_restarted_launcher(monkeypatch):
     assert not tw.outdated_capacity({"configured": 3, "gpu_configured": 0}, {}) and not tw.outdated_capacity({"gpu_limit": 0}, {"FFMPEG_MAX_CONTAINERS": "4"})
 
 
+def test_each_worker_brings_its_own_gpu_places(monkeypatch):
+    """Deux workers 12 cœurs + carte : 24 places CPU au total, 8 places GPU chacun ; les briques suivent les places CPU."""
+    from mam.transcoder.nvenc import NvencStatus
+    monkeypatch.setattr(_Runner, "capacity", lambda self: {"effective_limit": 12, "configured": 24, "gpu_limit": 8, "gpu_configured": 8,
+                                                          "container_cpus": 2, "host_cpus": 24})
+    monkeypatch.setattr(_Runner, "nvenc_status", lambda self: NvencStatus(True, "ok", 0))
+    _, pool, threads = _docker_mode(monkeypatch, MAM_NODE="wrk1", FFMPEG_NODES="2", FFMPEG_MAX_CONTAINERS="24", FFMPEG_MAX_GPU_CONTAINERS="8")
+    assert (pool.limit, pool.node_limit, threads) == (40, 20, 20)
+    assert (tw.media_threads(None, pool), tw.media_threads(4, pool), tw.media_threads(0, pool)) == (12, 4, 0)
+
+
+def test_workflow_bricks_at_once_auto_or_chosen(monkeypatch):
+    from mam import config
+    for value, expected in (("", None), ("auto", None), ("0", 0), ("6", 6)):
+        monkeypatch.setenv("WORKFLOW_MEDIA_CONCURRENCY", value)
+        assert config.get_settings().workflow_media_concurrency == expected
+
+
 def test_live_proxies_disabled_by_setting(monkeypatch):
     from mam import config
     monkeypatch.setenv("TRANSCODER_LIVE", "0")

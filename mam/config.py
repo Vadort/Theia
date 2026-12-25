@@ -46,8 +46,9 @@ class Settings:
     ffprobe_timeout_seconds: int = field(default_factory=lambda: int(_env("FFPROBE_TIMEOUT_SECONDS", "60")))
     # Worker FFmpeg (dérivés)
     ffmpeg_concurrency: int = field(default_factory=lambda: int(_env("FFMPEG_CONCURRENCY", "1")))
-    # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 12 au plus, toujours.
+    # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 24 au plus par serveur.
     ffmpeg_max_jobs: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_CONTAINERS", "8")))
+    ffmpeg_nodes: int = field(default_factory=lambda: max(1, int(_env("FFMPEG_NODES", "1") or 1)))   # serveurs FFmpeg du cluster (scripts/swarm.sh)
     # Places FFmpeg au plus pour les proxys en direct (0 : limite − 1, jamais toutes les places)
     ffmpeg_live_max: int = field(default_factory=lambda: int(_env("FFMPEG_LIVE_MAX", "0") or 0))
     # Swarm à plusieurs nœuds FFmpeg : nom du nœud (« {{.Node.Hostname}} », limite de conteneurs par nœud ; vide : un
@@ -131,7 +132,8 @@ class Settings:
     workflow_source_cache_gb: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_SOURCE_CACHE_GB", "50"))))
     # Encodages qui se suivent et analyses d'un même fichier faits en un seul passage (mam.workflows.grouping).
     workflow_grouping: bool = field(default_factory=lambda: _env("WORKFLOW_GROUPING", "1").strip() not in ("0", "false", "no"))
-    workflow_media_concurrency: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_MEDIA_CONCURRENCY", "2"))))
+    # Vide ou « auto » : autant que de places FFmpeg sur le processeur.
+    workflow_media_concurrency: int | None = field(default_factory=lambda: None if _env("WORKFLOW_MEDIA_CONCURRENCY").strip().lower() in ("", "auto") else max(0, int(_env("WORKFLOW_MEDIA_CONCURRENCY"))))
     # Fichiers produits par les workflows : même rétention que les jobs (JOBS_RETENTION_DAYS), sauf WORKFLOW_FILES_DAYS.
     workflow_files_days: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_FILES_DAYS").strip()
                                                                         or _env("JOBS_RETENTION_DAYS", "30"))))

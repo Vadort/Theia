@@ -17,9 +17,9 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
-  --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
-                           pour tout le cluster en Swarm
-  --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 6 si un
+  --ffmpeg-max N           conteneurs FFmpeg simultanés sur processeur, 1 à 24 par serveur (défaut 4 ; 6 par
+                           worker avec plusieurs --worker) ; en Swarm, total des workers
+  --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 10 (défaut auto : 6 si un
                            GPU NVIDIA est utilisable, 0 avec --no-gpu) ; ils prennent peu de CPU (décodage, filtres
                            et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
   --hardware               affiche le matériel de ce serveur et des workers (CPU, mémoire, carte NVIDIA) et la
@@ -91,8 +91,8 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
                            option, le script le propose en interactif ; avec --yes, il reste en Compose.
   --worker [USER@]HÔTE     Swarm avec workers (implique --swarm ; répétable, ou liste A,B : 4 au plus) : ce serveur
                            devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, API, indexer),
-                           chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 12 au plus pour tout le
-                           cluster), le PREMIER porte aussi l'ingest SRT (ports UDP publiés sur lui). Le script
+                           chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 24 au plus sur
+                           chacun), le PREMIER porte aussi l'ingest SRT (ports UDP publiés sur lui). Le script
                            initialise le cluster si besoin (après accord), fait rejoindre les workers par SSH (clé
                            requise : ssh-copy-id), pose les étiquettes, copie les images (docker save | ssh docker
                            load) et démarre un service de montage SMB/NFS sur chaque nœud : un stockage ajouté dans

@@ -239,7 +239,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   prev() { [[ "${PREV[$1]:-}" =~ $2 ]] && printf '%s' "${PREV[$1]}"; return 0; }   # prev CLÉ MOTIF
   REPLICAS_OPT=${REPLICAS_OPT:-$(prev API_REPLICAS '^[1-8]$')}
   WORKER_REPLICAS_OPT=${WORKER_REPLICAS_OPT:-$(prev INDEXER_REPLICAS '^[1-4]$')}
-  FFMPEG_MAX=${FFMPEG_MAX:-$(prev FFMPEG_MAX_CONTAINERS '^([1-9]|1[0-2])$')}
+  FFMPEG_MAX=${FFMPEG_MAX:-$(prev FFMPEG_MAX_CONTAINERS '^[1-9][0-9]?$')}
   local workers=${API_WORKERS_OPT:-$(prev API_WORKERS '^([1-9]|1[0-6])$')} amem
   workers=${workers:-2}
   if [ -n "$API_MEMORY_OPT" ]; then amem=$API_MEMORY_OPT
@@ -273,7 +273,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "API_MEMORY=${amem,,}"
     echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
     # Places GPU (NVENC) de chaque nœud FFmpeg, en plus des places CPU : option ou réponse > valeur précédente > auto.
-    v=${FFMPEG_GPU_MAX:-$(prev FFMPEG_MAX_GPU_CONTAINERS '^[0-8]$')}
+    v=${FFMPEG_GPU_MAX:-$(prev FFMPEG_MAX_GPU_CONTAINERS '^([0-9]|10)$')}
     echo "FFMPEG_MAX_GPU_CONTAINERS=$(gpu_places "${v:-auto}")"
     # CPU par conteneur FFmpeg : calculés sur le nœud media (le plus petit worker s'il y en a ; sinon --ffmpeg-cpus N).
     local fmode; fmode=$(choice "${FFMPEG_CPUS_OPT:-$(prev MAM_INSTALL_FFMPEG_CPUS '^(auto|[0-9]{1,2}(\.[05])?)$')}" MAM_INSTALL_FFMPEG_CPUS auto)

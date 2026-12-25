@@ -169,12 +169,12 @@ def test_capacity_limit_enforced(setup):
     r = client.post("/jobs", json=job(), headers=AUTH)
     assert r.status_code == 429 and len(backend.specs) == 0
     cap = client.get("/capacity", headers=AUTH).json()
-    assert cap["effective_limit"] == 2 and cap["absolute_max"] == 12 and cap["running"] == 2
+    assert cap["effective_limit"] == 2 and cap["absolute_max"] == 24 and cap["running"] == 2
 
 
-def test_configured_limit_above_12_is_capped(monkeypatch):
+def test_configured_limit_above_24_is_capped(monkeypatch):
     monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "50")
-    assert Launcher(FakeBackend(ncpu=64, mem=256 * 1024 ** 3), Settings()).limit == 12
+    assert Launcher(FakeBackend(ncpu=64, mem=256 * 1024 ** 3), Settings()).limit == 24
 
 
 def test_limit_reduced_on_small_server(monkeypatch):
@@ -415,7 +415,9 @@ def test_opencl_and_whisper_stay_on_cpu_places(monkeypatch):
 
 def test_gpu_places_bounded_and_off_without_nvenc(monkeypatch):
     _, launcher = _gpu_launcher(monkeypatch, cpu="4", gpu="20", mem=64 * 1024 ** 3)
-    assert launcher.gpu_limit == 8                                          # sessions NVENC
+    assert launcher.gpu_limit == 10                                         # maximum
+    _, big = _gpu_launcher(monkeypatch, cpu="20", gpu="8", mem=64 * 1024 ** 3)
+    assert (big.limit, big.gpu_limit) == (8, 8)                             # 8 processeurs, 1 par conteneur
     _, small = _gpu_launcher(monkeypatch, cpu="4", gpu="4", mem=4 * 1024 ** 3)
     assert small.gpu_limit == 0                                             # mémoire : 80 % déjà réservés aux places CPU
     _, twelve = _gpu_launcher(monkeypatch, cpu="4", gpu="6", mem=11939 * 1024 ** 2)     # 12 Go, 768 Mo par conteneur

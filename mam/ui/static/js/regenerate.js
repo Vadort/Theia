@@ -1,7 +1,7 @@
 // Relance de la création du proxy ou de la vignette d'un asset, depuis le menu contextuel (clic droit,
 // touche Menu ou Maj+F10) des listes de médias. Les règles sont revérifiées par l'API
 // (POST /assets/{id}/derivatives/{kind}/regenerate) : droit « Modification », anti-doublon, confirmation
-// de remplacement ; la limite de 12 transcodages simultanés est appliquée par les workers (file d'attente).
+// de remplacement ; la limite de transcodages simultanés est appliquée par les workers (file d'attente).
 import { confirmDialog, h, menuAnchor, openContextMenu, replace } from './dom.js';
 import { statusLabel } from './format.js';
 import { can, hasCap } from './perm.js';

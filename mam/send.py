@@ -19,13 +19,13 @@ Déroulement d'un envoi (fils dédiés du service transcoder) :
    temporaire est toujours supprimé ; un fichier partiel ou non conforme n'apparaît jamais sous le nom final.
 
 Subclip (envoi avec `clip_in`/`clip_out`) : après l'étape 2, le segment est extrait de la source copiée par un
-conteneur FFmpeg dédié (une place des 12), à l'image près et sans perte (vidéo FFV1 intra, audio PCM 24 bits), puis
+conteneur FFmpeg dédié (une place FFmpeg), à l'image près et sans perte (vidéo FFV1 intra, audio PCM 24 bits), puis
 les étapes 3 à 6 s'appliquent à ce segment comme à un média entier. Le subclip reste virtuel dans Theia : seul
 l'envoi produit un fichier physique, sur le stockage de playout.
 
 File en base (comme les scans de stockage) : un envoi « pending » est réclamé par mise à jour conditionnelle ; un envoi
 interrompu (arrêt du service) est repris depuis le début d'après son signe de vie. Chaque conteneur FFmpeg/bmx prend une
-place de la limite globale (12 au plus) avant de démarrer ; la copie de la source n'en prend pas.
+place de la limite globale avant de démarrer ; la copie de la source n'en prend pas.
 """
 import logging
 import os
@@ -397,7 +397,7 @@ class Sender:
 
     @contextmanager
     def _slot(self, job_id: uuid.UUID, label: str):
-        """Une place de la limite globale des conteneurs FFmpeg (12 au plus) pendant le job."""
+        """Une place de la limite globale des conteneurs FFmpeg pendant le job."""
         if self.slots is None:
             yield
             return
@@ -405,7 +405,7 @@ class Sender:
         waited = False
         while token is None:
             if not waited:
-                self._step(job_id, f"en attente d'une place FFmpeg (12 au plus) : {label}")
+                self._step(job_id, f"en attente d'une place FFmpeg : {label}")
                 waited = True
             time.sleep(0.5)
             self._step(job_id)
@@ -657,7 +657,7 @@ class Sender:
     def _produce_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str, pivot: dict,
                        clip: tuple[float, float] | None = None) -> str:
         """« Envoyer quand même » sans pivot prêt : le format pivot des Paramètres est produit dans le dossier temporaire
-        du stockage (conteneur FFmpeg dédié, une place des 12), puis livré. Original déjà conforme : livré tel quel."""
+        du stockage (conteneur FFmpeg dédié, une place FFmpeg), puis livré. Original déjà conforme : livré tel quel."""
         from mam.pivot import profile as pivot_profile
         prof = pivot_profile(pivot["profile"])
         out = self.tools.prefix(work)

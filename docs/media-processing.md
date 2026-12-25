@@ -29,7 +29,7 @@ il n'a pas de port publié et ne sait lancer que ces conteneurs.
 
 ### Combien de jobs à la fois
 
-`FFMPEG_MAX_CONTAINERS` fixe le nombre de places, 12 au plus, pour tout le cluster. Le lanceur le réduit seul si le serveur est trop petit :
+`FFMPEG_MAX_CONTAINERS` fixe le nombre de places sur le processeur, pour tout le cluster ; un serveur a 24 places au plus, carte comprise. Le lanceur le réduit seul si le serveur est trop petit :
 
 > places = la plus petite valeur entre le réglage, « cœurs ÷ processeur par conteneur » et « 80 % de la mémoire ÷ mémoire par conteneur ».
 
@@ -40,7 +40,7 @@ n'échouent pas** (page Jobs : « En attente d'une place FFmpeg »).
   vignettes et formes d'onde des médias déposés passent avant les briques de workflow, avec 30 min d'avance au plus ; ceux des
   subclips attendent leur tour.
 - **Directs** : ils laissent toujours au moins une place aux autres jobs. Avec une seule place, un direct peut la prendre.
-- **Plusieurs workers** : la limite globale vaut pour le cluster, et chaque nœud a en plus la sienne
+- **Plusieurs workers** : `FFMPEG_MAX_CONTAINERS` est le total des workers, `FFMPEG_MAX_GPU_CONTAINERS` vaut pour chacun
   ([deployment.md](deployment.md#manager-et-workers)).
 
 ### Conteneur CPU ou conteneur GPU : la différence
@@ -58,7 +58,7 @@ elle est utilisable et utile pour ce fichier, sinon le processeur.
 
 **Combien de places**
 
-Par défaut, avec une carte NVIDIA : 4 places CPU et 6 places GPU, soit jusqu'à **10 conteneurs** (12 au plus en tout).
+Par défaut, avec une carte NVIDIA : 4 places CPU et 6 places GPU, soit jusqu'à **10 conteneurs** (24 au plus par serveur, dont 10 sur la carte).
 
 La mémoire peut réduire ce nombre : Theia ne réserve jamais plus de 80 % de celle du serveur. Il faut donc
 `(places CPU + places GPU) × FFMPEG_CONTAINER_MEMORY` ≤ 80 % de la mémoire. Avec 1 Go par conteneur, 10 places demandent un serveur de
@@ -67,6 +67,8 @@ La mémoire peut réduire ce nombre : Theia ne réserve jamais plus de 80 % de c
 **Pour aller plus vite**
 
 - Ajouter des places CPU au-delà du nombre de cœurs n'accélère rien : il faut plus de cœurs, ou un autre worker.
+- Une carte grand public limite le nombre d'encodages simultanés ; une carte professionnelle (Quadro) non. Un job refusé est refait
+  sur le processeur.
 - Ajouter des places GPU n'aide que si la carte n'est pas déjà pleine.
 - Un job seul peut prendre jusqu'à `FFMPEG_CONTAINER_CPUS_BURST` cœurs (2) tant que le serveur en a de libres.
 

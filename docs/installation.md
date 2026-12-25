@@ -128,8 +128,8 @@ Toutes les variables : [configuration.md](configuration.md). `--set` refuse les 
 
 | Option | Défaut | Effet |
 |---|---|---|
-| `--ffmpeg-max` | 4 | traitements FFmpeg en même temps, 12 au plus |
-| `--ffmpeg-gpu-max` | 6 avec une carte | places en plus pour la carte NVIDIA, 8 au plus |
+| `--ffmpeg-max` | 4 | traitements FFmpeg sur le processeur en même temps ; 24 au plus par serveur, places GPU comprises |
+| `--ffmpeg-gpu-max` | 6 avec une carte | places en plus pour la carte NVIDIA, 10 au plus |
 | `--ffmpeg-cpus`, `--ffmpeg-memory` | calculé, 768m | ressources de chaque traitement |
 | `--api-workers`, `--api-memory` | 2, 1g | processus et mémoire de l'API |
 | `--es-heap`, `--pg-memory`, `--minio-memory` | 512m, 512m, 1638m | mémoire de la recherche, de la base et des fichiers |
@@ -159,7 +159,17 @@ scripts/install.sh --yes --profile auto --minio-memory 3g          # appliquer ;
 
 - **Un seul serveur** : la mémoire est partagée entre tous les services et FFmpeg.
 - **Avec des workers** : la base, l'API et la supervision sont calculées sur le manager, FFmpeg sur le plus petit worker.
+- **Places sur le processeur** : une pour 2 processeurs (fils). Beaucoup de places à 2 processeurs vident mieux la file que peu de
+  grandes ; en échange, un gros fichier seul va moins vite.
+- **Places sur la carte** : 6, ou 8 avec une carte de 8 Go, 12 processeurs et assez de mémoire.
 - **Petite machine** : moins de traitements en même temps, et un avertissement si la mémoire ne suffit pas.
+
+| Worker | Places processeur | Places carte | Mémoire par place |
+|---|---|---|---|
+| 4 cœurs, 12 Go, GTX 1050 Ti (mesuré) | 4 × 1 processeur | 6 | 950m |
+| 6 cœurs / 12 fils, 16 Go, carte de 8 Go | 6 × 2 | 6 | 1050m |
+| 6 cœurs / 12 fils, 32 Go, carte de 8 Go | 6 × 2 | 8 | 1800m |
+| 12 cœurs / 24 fils, 32 Go, carte de 8 Go | 12 × 2 | 8 | 1250m |
 
 Ce sont des valeurs de départ, tirées de nos tests de charge sur un worker 4 cœurs / 12 Go avec une GTX 1050 Ti ; pour les autres
 machines, elles sont calculées et non mesurées.

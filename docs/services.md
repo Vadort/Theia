@@ -32,7 +32,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
   transcoder ◀── file « derive » (vignettes, proxys, pivots) et base (travaux des workflows, envois Send to)
       │ HTTP + jeton                                     └──▶ destinations SFTP, FTP(S), S3
       ▼
-  ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 12 au plus, supprimés à la fin)
+  ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 24 au plus par serveur, supprimés à la fin)
                                          └─ scripts « avec accès réseau » ──▶ script-proxy ──▶ Internet
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
   workflow ──── étapes prêtes (PostgreSQL) ──▶ actions, travaux pour le transcoder, API externes, alertes
@@ -128,7 +128,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
 
 **Déroulement d'un job**
 
-1. Attendre une place (12 au plus pour tout le cluster). La plus prioritaire passe d'abord, puis la plus ancienne ; les proxys et vignettes des médias déposés ont 30 min d'avance
+1. Attendre une place (24 au plus par serveur). La plus prioritaire passe d'abord, puis la plus ancienne ; les proxys et vignettes des médias déposés ont 30 min d'avance
    sur les briques.
 2. Préparer un dossier de travail et y mettre la source, copiée une seule fois par nœud.
 3. Demander l'exécution au lanceur et suivre la progression.

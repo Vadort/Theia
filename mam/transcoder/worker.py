@@ -1145,7 +1145,7 @@ def _exit_in_time(stop: threading.Event, slots, delay: float = SHUTDOWN_SECONDS,
 
 def _start_senders(s, queue, slots, stop) -> NvencDetector:
     """Envois « Send to » au profil PAD vers les stockages de playout : fils dédiés (SEND_CONCURRENCY). Chaque job
-    FFmpeg/bmx d'un envoi prend une place de la même limite globale (12 au plus) ; la copie de la source n'en prend pas.
+    FFmpeg/bmx d'un envoi prend une place de la même limite globale ; la copie de la source n'en prend pas.
     Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
     from mam.send import LauncherTools, LocalTools, Sender
     from mam.transcoder import opencl
@@ -1198,8 +1198,9 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
         from mam.transcoder.nvenc import NvencDetector
         opencl = NvencDetector(transcoder.ffmpeg.opencl_status, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
                                name="OpenCL", off_reason="filtres GPU OpenCL désactivés (FFMPEG_OPENCL=off) : CPU")
+    concurrency = media_threads(s.workflow_media_concurrency, slots)
     cache = None
-    if s.workflow_source_cache_gb and s.workflow_media_concurrency > 0:
+    if s.workflow_source_cache_gb and concurrency > 0:
         from mam.workflows.source_cache import SourceCache
         cache = SourceCache(s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else tempfile.gettempdir(),
                             s.workflow_source_cache_gb * 1024 ** 3)
@@ -1216,16 +1217,16 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
         runner = make_runner()
         threading.Thread(target=runner.run_forever, args=(stop,), kwargs={"kinds": kinds}, name=name, daemon=True).start()
 
-    for i in range(s.workflow_media_concurrency):
+    for i in range(concurrency):
         start(f"workflow-media-{i}")
-    if s.workflow_media_concurrency > 0:
+    if concurrency > 0:
         start("workflow-media-light", LIGHT_KINDS)          # travaux sans FFmpeg : pas d'attente derrière les encodages
     # Chien de garde : reprend un travail figé même si tous les fils sont bloqués, et remplace le fil bloqué.
     dog = MediaWatchdog(get_session, lambda n: start(f"workflow-media-r{n}"))
     threading.Thread(target=dog.run_forever, args=(stop,), name="workflow-media-watchdog", daemon=True).start()
     # Déclencheurs « Watch folder » des workflows : dossiers SMB/NFS surveillés ici (le nœud media a les montages),
     # fichiers stables importés puis workflow lancé (un seul service à la fois par workflow : verrou PostgreSQL).
-    if s.workflow_media_concurrency > 0:
+    if concurrency > 0:
         from mam.workflows.triggers import WatchFolders
         watch = WatchFolders(make_runner())
         threading.Thread(target=watch.run_forever, args=(stop,), name="workflow-watch", daemon=True).start()
@@ -1243,6 +1244,13 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
         if s.db_backup_local and s.transcoder_live:
             restorer = dbrestore.Restorer(get_queue().r, get_session, s.database_url, get_s3_storage(), dbbackup_local_root())
             threading.Thread(target=dbrestore.run_forever, args=(restorer, stop), name="db-restore", daemon=True).start()
+
+
+def media_threads(configured: int | None, slots) -> int:
+    """Briques de workflow en même temps sur ce serveur : la valeur choisie, sinon autant que de places sur le processeur."""
+    if configured is not None:
+        return configured
+    return max(2, getattr(slots, "cpu_places", None) or getattr(slots, "limit", 0) or 0)
 
 
 def dbbackup_local_root() -> str | None:
@@ -1274,7 +1282,7 @@ def _pivot_kwargs(s) -> dict:
 
 def _local_mode(s, queue, profile, storage=None, session_factory=None):
     """FFmpeg dans ce processus (FFMPEG_RUNNER=local) : même limite globale qu'en conteneurs dédiés, partagée par tous les
-    réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (12 au plus)."""
+    réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (24 au plus)."""
     from mam.ffmpeg_slots import SlotPool, effective_limit
     nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc,
                           on_status=accel.publisher(queue.r, "nvenc"))
@@ -1287,12 +1295,12 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
 
 def _docker_mode(s, queue, profile):
     """Un conteneur FFmpeg dédié par job, via le lanceur ; limite globale partagée dans Redis."""
-    from mam.ffmpeg_slots import ABSOLUTE_MAX, SlotPool
+    from mam.ffmpeg_slots import ABSOLUTE_MAX, CLUSTER_MAX, SlotPool
     from mam.transcoder.remote import LauncherRunner, start_sweeper
     runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
     start_sweeper(s.ffmpeg_work_root)
     old_launcher_until = time.monotonic() + 180
-    while True:  # le lanceur calcule la limite effective (configuration, 12 au plus, ressources du serveur)
+    while True:  # le lanceur calcule la limite effective (configuration, 24 au plus, ressources du serveur)
         try:
             capacity = runner.capacity()
             # Déploiement : le transcoder peut démarrer avant le nouveau lanceur ; l'ancien ne connaît pas les places
@@ -1335,14 +1343,17 @@ def _docker_mode(s, queue, profile):
     live_max = s.ffmpeg_live_max
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     if s.mam_node:
-        # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS (12 au plus) vaut pour tout le cluster ; la limite effective
-        # calculée par le lanceur de CE nœud (ses ressources) devient la limite du nœud.
-        cluster = max(1, min(ABSOLUTE_MAX, int(capacity.get("configured") or cpu_limit) + gpu_places))
+        # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS vaut pour tout le cluster, les places GPU pour chaque nœud ; la
+        # limite effective calculée par le lanceur de CE nœud (ses ressources) devient la limite du nœud.
+        cluster = max(1, min(CLUSTER_MAX, int(capacity.get("configured") or cpu_limit) + gpu_places * s.ffmpeg_nodes))
         log.info("limite FFmpeg : %d pour le cluster, %d sur le nœud %s", cluster, limit, s.mam_node,
                  extra={"event": "ffmpeg_node_limit", "node": s.mam_node, "cluster_limit": cluster, "node_limit": limit})
-        return transcoder, SlotPool(queue.r, cluster, live_limit=live_max, node=s.mam_node,
-                                    node_limit=limit), min(limit, cluster)
-    return transcoder, SlotPool(queue.r, limit, live_limit=live_max), limit
+        slots = SlotPool(queue.r, cluster, live_limit=live_max, node=s.mam_node, node_limit=limit)
+        limit = min(limit, cluster)
+    else:
+        slots = SlotPool(queue.r, limit, live_limit=live_max)
+    slots.cpu_places = cpu_limit
+    return transcoder, slots, limit
 
 
 def outdated_capacity(capacity: dict, env=os.environ) -> bool:

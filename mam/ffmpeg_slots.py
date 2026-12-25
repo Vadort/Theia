@@ -1,7 +1,7 @@
 """Limite globale des conteneurs FFmpeg actifs, partagée par tous les workers et réplicas (Redis).
 
-- **12 au maximum**, jamais plus : `FFMPEG_MAX_CONTAINERS` peut la réduire, une valeur supérieure est
-  ramenée à 12.
+- **24 au maximum par serveur**, places GPU comprises : `FFMPEG_MAX_CONTAINERS` peut la réduire, une valeur supérieure
+  est ramenée à 24.
 - Protection contre la surcharge : la limite effective est aussi bornée par la mémoire et les CPU du
   serveur (au plus 80 % de la mémoire et 100 % des CPU réservés par les conteneurs).
 - Chaque place est un **bail** à durée limitée, renouvelé pendant le job : si un worker s'arrête
@@ -12,8 +12,8 @@
   minutes à plusieurs heures). Ils ne peuvent prendre que `limite − 1` places (1 si la limite vaut 1) : il reste
   toujours une place pour les vignettes, proxys et formats pivot (constaté au test de charge : 2 ingest prenaient
   les 2 places et bloquaient tous les autres traitements pendant toute la réception).
-- **Plusieurs nœuds FFmpeg** (Swarm, `MAM_NODE`) : la limite globale (12 au plus, `FFMPEG_MAX_CONTAINERS`) vaut pour
-  tout le cluster, et chaque nœud a en plus sa propre limite (`node_limit` : ressources de ce nœud, calculées par son
+- **Plusieurs nœuds FFmpeg** (Swarm, `MAM_NODE`) : la limite globale (`FFMPEG_MAX_CONTAINERS`, plus les places GPU de
+  chaque nœud ; 4 nœuds × 24 au plus) vaut pour tout le cluster, et chaque nœud a en plus sa propre limite (`node_limit` : ressources de ce nœud, calculées par son
   lanceur). Une place n'est accordée que si les deux le permettent, dans le même script Redis (atomique).
 """
 import logging
@@ -25,7 +25,9 @@ from contextlib import contextmanager
 
 log = logging.getLogger("mam.ffmpeg_slots")
 
-ABSOLUTE_MAX = 12
+ABSOLUTE_MAX = 24                         # par serveur, places CPU et GPU confondues
+MAX_NODES = 4                             # workers FFmpeg au plus (scripts/install.sh --worker)
+CLUSTER_MAX = ABSOLUTE_MAX * MAX_NODES
 KEY = "mam:ffmpeg:slots"
 LIVE_KEY = "mam:ffmpeg:slots:live"        # sous-ensemble des baux : jobs de proxy en direct (quota)
 NODE_KEY = "mam:ffmpeg:slots:node:"       # + nom du nœud : sous-ensemble des baux de ce nœud (limite par nœud)
@@ -79,11 +81,11 @@ def parse_memory(value: str) -> int:
 
 
 def effective_limit(configured: int, container_memory: int | None = None, container_cpus: float | None = None,
-                    host_memory: int | None = None, host_cpus: int | None = None) -> int:
-    """Limite appliquée : configurée, ramenée entre 1 et 12, puis bornée par les ressources du serveur."""
+                    host_memory: int | None = None, host_cpus: int | None = None, nodes: int = 1) -> int:
+    """Limite appliquée à un serveur : configurée (total des `nodes` serveurs), ramenée entre 1 et 24, puis bornée par les ressources du serveur."""
     limit = max(1, min(ABSOLUTE_MAX, int(configured)))
-    if configured > ABSOLUTE_MAX:
-        log.warning("configuration : FFMPEG_MAX_CONTAINERS=%s dépasse le maximum, %d conteneurs FFmpeg simultanés au plus", configured, ABSOLUTE_MAX, extra={"event": "ffmpeg_limit_capped", "action": "corriger FFMPEG_MAX_CONTAINERS (12 au plus)"})
+    if configured > ABSOLUTE_MAX * max(1, nodes):
+        log.warning("configuration : FFMPEG_MAX_CONTAINERS=%s dépasse le maximum, %d conteneurs FFmpeg simultanés au plus", configured, ABSOLUTE_MAX * max(1, nodes), extra={"event": "ffmpeg_limit_capped", "action": "corriger FFMPEG_MAX_CONTAINERS (24 au plus par serveur)"})
     if host_memory and container_memory:
         limit = min(limit, max(1, math.floor(host_memory * MEMORY_SHARE / container_memory)))
     if host_cpus and container_cpus:
@@ -101,8 +103,9 @@ def live_quota(limit: int, configured: int | None = None) -> int:
 class SlotPool:
     def __init__(self, redis_client, limit: int, lease_seconds: int = 60, live_limit: int | None = None,
                  node: str | None = None, node_limit: int | None = None):
-        if not 1 <= limit <= ABSOLUTE_MAX:
-            raise ValueError(f"limite hors bornes (1 à {ABSOLUTE_MAX}) : {limit}")
+        most = CLUSTER_MAX if node else ABSOLUTE_MAX
+        if not 1 <= limit <= most:
+            raise ValueError(f"limite hors bornes (1 à {most}) : {limit}")
         if node and not 1 <= (node_limit or 0) <= ABSOLUTE_MAX:
             raise ValueError(f"limite du nœud hors bornes (1 à {ABSOLUTE_MAX}) : {node_limit}")
         self.r = redis_client

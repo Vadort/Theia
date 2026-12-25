@@ -129,6 +129,7 @@ class Settings:
         self.image = _env("FFMPEG_JOB_IMAGE", "mam-transcoder:latest")
         self.work_volume = _env("FFMPEG_WORK_VOLUME", "mam-ffmpeg-work")
         self.max_containers = int(_env("FFMPEG_MAX_CONTAINERS", "2"))
+        self.nodes = max(1, int(_env("FFMPEG_NODES", "1") or 1))     # serveurs FFmpeg qui se partagent FFMPEG_MAX_CONTAINERS
         # Places à part pour les jobs NVENC (proxys, briques et proxy en direct sur GPU) : décodés, filtrés et encodés
         # par le GPU, ils prennent peu de CPU ; ils ne bloquent plus les places CPU (0 : pas de places à part).
         self.max_gpu_containers = max(0, int(_env("FFMPEG_MAX_GPU_CONTAINERS", "0") or 0))
@@ -322,22 +323,24 @@ class OutputDir(BaseModel):
 JobIn.model_rebuild()
 
 
-NVENC_SESSIONS_MAX = 8      # encodages NVENC simultanés permis par les pilotes NVIDIA ≥ 550 sur une carte grand public
+# Une carte professionnelle (Quadro) n'a pas de limite d'encodages simultanés ; une carte grand public en refuse au-delà de
+# quelques-uns : le job refusé est refait sur le processeur.
+GPU_PLACES_MAX = 10
 
 
 def gpu_limit(settings: "Settings", cpu_limit: int, host_memory: int) -> int:
-    """Places GPU effectives : FFMPEG_MAX_GPU_CONTAINERS, bornée par les sessions NVENC, le maximum absolu de
+    """Places GPU effectives : FFMPEG_MAX_GPU_CONTAINERS, bornée à 10, par le maximum absolu de
     conteneurs (avec les places CPU) et la mémoire restante du serveur (80 % au plus réservés) ; 0 si NVENC est
     désactivé."""
     wanted = settings.max_gpu_containers
     if wanted <= 0 or settings.nvenc_mode == "off":
         return 0
-    limit = min(wanted, NVENC_SESSIONS_MAX, max(0, ABSOLUTE_MAX - cpu_limit))
+    limit = min(wanted, GPU_PLACES_MAX, max(0, ABSOLUTE_MAX - cpu_limit))
     if host_memory and settings.memory:
         spare = int(host_memory * 0.8) - cpu_limit * settings.memory
         limit = min(limit, max(0, spare // settings.memory))
     if limit < wanted:
-        log.warning("places GPU ramenées à %d (demandé : %d ; sessions NVENC, 12 conteneurs au plus, mémoire)", limit, wanted,
+        log.warning("places GPU ramenées à %d (demandé : %d ; 10 places GPU et 24 conteneurs au plus par serveur, mémoire)", limit, wanted,
                     extra={"event": "ffmpeg_gpu_limit_capped", "action": "réduire FFMPEG_MAX_GPU_CONTAINERS ou FFMPEG_MAX_CONTAINERS"})
     return limit
 
@@ -366,7 +369,7 @@ class Launcher:
         self.watch = gpu_watch.GpuWatch(backend, self._watch_spec)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
-        self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
+        self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu, settings.nodes)
         self.gpu_limit = gpu_limit(settings, self.limit, mem)
         log.info("lanceur FFmpeg prêt", extra={"event": "launcher_ready", "effective_limit": self.limit,
                                                 "gpu_limit": self.gpu_limit, "gpu_configured": settings.max_gpu_containers,

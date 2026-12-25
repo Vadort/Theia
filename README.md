@@ -106,7 +106,7 @@ sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # API et données ic
 sudo -E scripts/install.sh --swarm --worker mam@IP_W1 --worker mam@IP_W2   # FFmpeg réparti sur deux workers
 ```
 
-Avec des workers, chaque conteneur FFmpeg est créé sur un worker (12 au plus pour tout le cluster), l'ingest SRT tourne
+Avec des workers, chaque conteneur FFmpeg est créé sur un worker (24 au plus par worker), l'ingest SRT tourne
 sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
 clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de deux nœuds (un manager, un worker avec GPU). Voir le
 **[guide Swarm](docs/deployment.md)**.
@@ -126,7 +126,7 @@ clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœ
        ▲            ▲             ▲               ▲
        │            │             │               │
    indexer ─── ffprobe, scans des stockages ──────┤
-   transcoder ── ffmpeg-launcher ── conteneurs FFmpeg (12 au plus)
+   transcoder ── ffmpeg-launcher ── conteneurs FFmpeg (24 au plus)
    search-sync ── PostgreSQL → Elasticsearch ─────┘
    ingest ◀── flux SRT / MXL        storage-mounter ──▶ NAS SMB/NFS
 ```

@@ -111,6 +111,8 @@ load_env() {   # $1 : local | prod
     [ "$1" != local ] || break
   done
   [ "$1" != prod ] || router_rules
+  # Places FFmpeg : FFMPEG_MAX_CONTAINERS est partagé entre les workers, les places GPU valent pour chacun.
+  FFMPEG_NODES=$(workers | grep -c . || true); [ "$FFMPEG_NODES" -ge 1 ] || FFMPEG_NODES=1; export FFMPEG_NODES
   images
 }
 
@@ -995,7 +997,8 @@ cmd_verify() {   # verify [URL…] : la première pour les contrôles généraux
     else log "KO service de montage du worker $w (scripts/swarm.sh worker-mounter $w)"; ok=0; fi
   done
   if [ -n "$(replica_host)" ]; then cmd_db_status || ok=0; fi
-  [ "$jobs" -le 12 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (12 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
+  n=$((24 * ${FFMPEG_NODES:-1}))
+  [ "$jobs" -le "$n" ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs ($n au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
   [ $ok = 1 ] || die "vérification en échec"
 }
 

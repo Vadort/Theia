@@ -84,15 +84,18 @@ hw_advise() {
   budget=$((fm * 8 / 10))
   if [ "$nw" = 0 ]; then total=$((mm * 95 / 100 - svc - 1536)); [ "$budget" -le "$total" ] || budget=$total; fi
 
-  # 3. Conteneurs FFmpeg : 12 par serveur, GPU compris. La carte passe en premier : elle soulage le processeur.
+  # 3. Conteneurs FFmpeg : 24 par serveur, GPU compris. Beaucoup de places à 2 processeurs plutôt que peu de grandes :
+  # FFmpeg exploite mal beaucoup de cœurs sur un seul fichier, et la file se vide mieux.
   gpu=0
-  if   [ "$vram" -ge 3500 ]; then gpu=6
+  # 8 places : carte de 8 Go, 12 processeurs, et 950 Mo par conteneur (valeur mesurée) une fois les places CPU servies.
+  if   [ "$vram" -ge 7500 ] && [ "$fc" -ge 12 ] && [ $((budget / ($(hw_min $((fc / 2)) $((FFMPEG_NODE_MAX - 8))) + 8))) -ge 950 ]; then gpu=8
+  elif [ "$vram" -ge 3500 ]; then gpu=6
   elif [ "$vram" -ge 1900 ]; then gpu=3
   elif [ "$vram" -gt 0 ];    then gpu=1; fi
   [ "$fc" -ge 4 ] || gpu=$(hw_min "$gpu" 3)
   if [ "$fc" -lt 4 ]; then cpu=$fc
-  else cpu=$((fc / 2)); [ "$cpu" -ge 4 ] || cpu=4; cpu=$(hw_min "$cpu" 8); fi
-  cpu=$(hw_min "$cpu" $((12 - gpu)))
+  else cpu=$((fc / 2)); [ "$cpu" -ge 4 ] || cpu=4; fi
+  cpu=$(hw_min "$cpu" $((FFMPEG_NODE_MAX - gpu)))
   # 768 Mo au moins par conteneur : la mémoire manquante retire des places, d'un côté puis de l'autre.
   while [ $((budget / (cpu + gpu))) -lt 768 ] && [ $((cpu + gpu)) -gt 1 ]; do
     if [ "$gpu" -gt "$cpu" ] || [ "$cpu" = 1 ]; then gpu=$((gpu - 1)); else cpu=$((cpu - 1)); fi
@@ -103,9 +106,8 @@ hw_advise() {
   fi
   per=$((budget / (cpu + gpu) / 50 * 50)); [ "$per" -ge 768 ] || per=768
   per=$(hw_min "$per" 2048)
-  # Grand conteneur (4K, transcription sur processeur) : 3 Go environ, arrondis à un nombre entier de places.
-  large=3072
-  if [ "$per" -ge 2000 ]; then large=$((per * 2)); elif [ "$per" -ge 900 ] && [ "$per" -lt 1024 ]; then large=$((per * 3)); fi
+  # Grand conteneur (4K, transcription sur processeur) : 2,8 Go au moins, en nombre entier de places.
+  large=$((per * ((2800 + per - 1) / per)))
   if [ "$fc" -lt 4 ]; then HW_WARN+=("$fc processeur(s) pour FFmpeg : 4 au minimum conseillés, les traitements seront lents."); fi
 
   # 4. Tableau : CLÉ, valeur, service, raison.
@@ -123,7 +125,7 @@ hw_advise() {
     hw_put INGEST_CPUS 4 "Ingest" "enregistrement encodé (MXL en Full HD)"
   fi
   if [ "$fm" -ge 23000 ]; then hw_put TRANSCODER_MEMORY 2g "Pilotage FFmpeg" "proxys en direct"; hw_put INGEST_MEMORY 2g "Ingest" "enregistrement encodé"; fi
-  hw_put FFMPEG_MAX_CONTAINERS "$(hw_min 12 $((nw > 1 ? cpu * nw : cpu)))" "Traitements" "conteneurs sur processeur$([ "$nw" -le 1 ] || echo ", pour les $nw workers")"
+  hw_put FFMPEG_MAX_CONTAINERS "$((nw > 1 ? cpu * nw : cpu))" "Traitements" "conteneurs sur processeur$([ "$nw" -le 1 ] || echo ", pour les $nw workers")"
   hw_put FFMPEG_MAX_GPU_CONTAINERS "$gpu" "Traitements" "$([ "$gpu" -gt 0 ] && echo "conteneurs sur la carte NVIDIA, en plus" || echo "aucune carte NVIDIA utilisable")"
   hw_put FFMPEG_CPUS auto "Traitements" "$(CPUS=$fc ffmpeg_cpus_auto "$cpu") processeur(s) par conteneur"
   hw_put FFMPEG_CONTAINER_MEMORY "${per}m" "Traitements" "par conteneur"

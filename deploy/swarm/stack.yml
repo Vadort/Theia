@@ -12,7 +12,7 @@
 #                   jamais en concurrence de CPU avec FFmpeg quand ils sont sur un autre nœud que « media ».
 #   mam.media=true  moteur de workflows (léger) ; transcoder + lanceur FFmpeg (et les conteneurs FFmpeg de ses jobs) : un couple PAR nœud media,
 #                   joint par un socket Unix local (volume de travail local au nœud). Plusieurs nœuds media possibles :
-#                   limite de 12 conteneurs pour tout le cluster (Redis), plus celle des ressources de chaque nœud.
+#                   limite pour tout le cluster (Redis, FFMPEG_MAX_CONTAINERS), plus celle de chaque nœud (24 au plus).
 #   mam.ingest=true ingest SRT (ports publiés sur ce nœud, enregistrements en cours) et proxys en direct : UN nœud,
 #                   qui porte aussi mam.media.
 # Les montages SMB/NFS sont faits sur chaque nœud app et media par un service de montage propre au nœud
@@ -43,6 +43,7 @@ x-update-stateful: &update-stateful   # volume local : l'ancien conteneur s'arr�
   monitor: 60s
 
 x-app-env: &app-env
+  FFMPEG_NODES: ${FFMPEG_NODES:-1}         # serveurs FFmpeg (nombre de workers), calculé par scripts/swarm.sh
   DATABASE_URL_FILE: /run/secrets/database_url
   DB_REPLICA_HOST: "${DB_REPLICA_HOST:-}"          # postgres-replica avec une réplique (stack.replica.yml), posé par swarm.sh
   S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
@@ -356,7 +357,7 @@ services:
 
   # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié créé par
   # le ffmpeg-launcher du MÊME nœud, joint par son socket Unix (volume local `launchersock`) : jamais celui d'un autre
-  # nœud. Limite : 12 conteneurs pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (Redis).
+  # nœud. Limite : FFMPEG_MAX_CONTAINERS pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (24 au plus).
   # « transcoder » tourne sur le nœud de l'ingest (seul à lire les proxys en direct : l'enregistrement en cours n'existe
   # que là) ; « transcoder-extra », un par autre nœud media, traite vignettes, proxys, pivots et envois.
   transcoder: &transcoder
@@ -425,8 +426,9 @@ services:
       FFMPEG_JOB_IMAGE: ${MAM_IMAGE_MEDIA}
       FFMPEG_WORK_VOLUME: mam-ffmpeg-work
       FFMPEG_INPUT_VOLUME: mam_ingestwork
-      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 12, quoi qu'on indique
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # 24 au plus par serveur, quoi qu'on indique
       FFMPEG_MAX_GPU_CONTAINERS: ${FFMPEG_MAX_GPU_CONTAINERS:-0}     # places à part pour les jobs NVENC (GPU) ; 0 : aucune
+      FFMPEG_NODES: ${FFMPEG_NODES:-1}                               # serveurs qui se partagent FFMPEG_MAX_CONTAINERS
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_CPUS_BURST: ${FFMPEG_CONTAINER_CPUS_BURST:-2} # au plus, quand le serveur a du CPU libre
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}

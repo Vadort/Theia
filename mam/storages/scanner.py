@@ -2,7 +2,7 @@
 
 Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + chemin relatif) :
 - fichier nouveau et stable → asset créé dans le dossier du stockage, tâche d'indexation (puis vignette et proxy,
-  dans la limite des 12 conteneurs FFmpeg). « Stable » : **même taille et même date entre deux observations espacées
+  dans la limite des conteneurs FFmpeg). « Stable » : **même taille et même date entre deux observations espacées
   d'au moins STORAGE_STABLE_SECONDS**, et fichier lisible. La date seule ne suffit pas (une copie `cp -p`, robocopy ou
   rsync conserve la date d'origine). Les fichiers en attente (`storage_pending_files`) sont revérifiés entre deux
   scans par un simple `stat` (confirm_pending), sans reparcourir le partage ;

@@ -6,7 +6,7 @@ transcoder sur le nœud media — jamais par le service workflow ni sur le manag
 - Contrôle qualité (`qc_args`, `evaluate_qc`) : structure (ffprobe), durée, résolution, cadence, codec, sonie EBU R 128,
   noirs, images figées, silences, en un seul passage FFmpeg.
 - `MediaRunner` : file en base `workflow_media_jobs` (réclamée par mise à jour conditionnelle, reprise après arrêt du
-  service), une place de la limite globale FFmpeg (12 au plus) par job FFmpeg. À la fin, l'étape qui attend est
+  service), une place de la limite globale FFmpeg par job FFmpeg. À la fin, l'étape qui attend est
   réveillée aussitôt.
 """
 import io
@@ -1103,7 +1103,7 @@ class MediaRunner:
         waited = False
         while token is None:
             if not waited:
-                self._step(job_id, "en attente d'une place FFmpeg (12 au plus)")
+                self._step(job_id, "en attente d'une place FFmpeg")
                 waited = True
             time.sleep(0.5)
             if self._abandoned(job_id):

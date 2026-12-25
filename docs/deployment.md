@@ -32,7 +32,7 @@ Installer Theia **sur plusieurs serveurs**, ou **en HTTPS**. Pour un seul serveu
 ```
 
 - **Le manager** porte les données et l'interface. **Les workers** font le travail lourd : l'interface reste fluide pendant les transcodages.
-- **12 conteneurs FFmpeg au plus** pour tout le cluster, et par worker selon ses ressources.
+- **24 conteneurs FFmpeg au plus par worker**, places GPU comprises, selon ses ressources.
 - Un seul serveur peut porter toutes les étiquettes : `scripts/install.sh --swarm`.
 - Chaque nœud monte lui-même les stockages SMB / NFS, avec `storage-mounter`, en dehors de Swarm.
 
@@ -131,7 +131,7 @@ Retirer aussi son adresse de `MAM_WORKERS` dans `deploy/swarm/local.override.env
 |---|---|---|
 | `--replicas` | 2 | nombre d'API ; en local, une par nœud `app` au plus |
 | `--worker-replicas` | 1 | nombre d'indexer et de transcoder |
-| `--ffmpeg-max` | 4, ou 12 avec plusieurs workers | conteneurs FFmpeg pour tout le cluster |
+| `--ffmpeg-max` | 4, ou 6 par worker avec plusieurs workers | conteneurs FFmpeg sur processeur, total des workers |
 
 Les autres : [installation.md](installation.md#options-les-plus-utiles). Les réglages sont écrits dans `deploy/swarm/mam.env` et `deploy/swarm/local.override.env`.
 

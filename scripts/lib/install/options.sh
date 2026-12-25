@@ -7,7 +7,7 @@ API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FF
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 TF_USER_OPT= TF_PASS_FILE= TF_RESET=0
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
-FFMPEG_MAX_DEFAULTED=   # 1 : --ffmpeg-max non donné, 12 par défaut avec plusieurs workers
+FFMPEG_MAX_DEFAULTED=   # 1 : --ffmpeg-max non donné, 6 par worker par défaut avec plusieurs workers
 PG_REPLICA_ANSWER=   # réponse à la question (auto ou off), pas une option
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 HTTPS_OPT= GRAFANA_HOST_OPT= TLS_CERT_OPT= TLS_KEY_OPT= HTTPS_IP_OPT=
@@ -165,8 +165,18 @@ check_size --pg-memory "$PG_MEMORY_OPT" 256 131072
 check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
-[ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^([1-9]|1[0-2])$ ]] || die "--ffmpeg-max : 1 à 12 (limite absolue : 12 conteneurs)"; }
-[ -z "$FFMPEG_GPU_MAX" ] || { [[ "$FFMPEG_GPU_MAX" =~ ^(auto|[0-8])$ ]] || die "--ffmpeg-gpu-max : auto ou 0 à 8 (sessions NVENC simultanées)"; }
+# Conteneurs FFmpeg : 24 au plus par serveur, places GPU comprises ; --ffmpeg-max est le total des workers.
+FFMPEG_NODE_MAX=24
+ffmpeg_nodes() {   # workers donnés, sinon déjà en place, sinon ce serveur
+  local n=${#WORKERS[@]} l
+  if [ "$n" = 0 ] && [ "$MODE_OPT" != compose ]; then
+    l=$(grep -h '^MAM_WORKERS=' deploy/swarm/local.override.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' || true); n=$(wc -w <<< "$l")
+  fi
+  [ "$n" -ge 1 ] || n=1; echo "$n"
+}
+ffmpeg_max_ok() { [[ "$1" =~ ^[1-9][0-9]?$ ]] && [ "$1" -le $((FFMPEG_NODE_MAX * $(ffmpeg_nodes))) ]; }
+[ -z "$FFMPEG_MAX" ] || ffmpeg_max_ok "$FFMPEG_MAX" || die "--ffmpeg-max : 1 à $((FFMPEG_NODE_MAX * $(ffmpeg_nodes))) (24 conteneurs au plus par serveur FFmpeg)"
+[ -z "$FFMPEG_GPU_MAX" ] || { [[ "$FFMPEG_GPU_MAX" =~ ^(auto|[0-9]|10)$ ]] || die "--ffmpeg-gpu-max : auto ou 0 à 10"; }
 for _s in "${RESOURCES[@]}"; do
   IFS='|' read -r _k _o _t _d <<< "$_s"
   [ -z "${RES_OPT[$_k]+x}" ] || res_ok "$_k" "${RES_OPT[$_k]}" \
@@ -180,17 +190,16 @@ ffmpeg_cpus_auto() { awk -v c="$CPUS" -v n="$1" 'BEGIN{v=int(c/n*2)/2; if(v<1)v=
 [ -z "$REPLICAS_OPT" ] || [[ "$REPLICAS_OPT" =~ ^[1-8]$ ]] || die "--replicas : 1 à 8"
 [ -z "$WORKER_REPLICAS_OPT" ] || [[ "$WORKER_REPLICAS_OPT" =~ ^[1-4]$ ]] || die "--worker-replicas : 1 à 4"
 if [ ${#WORKERS[@]} -gt 0 ]; then
-  # Plusieurs workers FFmpeg : la limite de 12 conteneurs vaut pour tout le cluster ; au-delà de 4 workers, chacun
-  # n'aurait plus que 3 places au mieux (non testé, refusé).
-  [ ${#WORKERS[@]} -le 4 ] || die "--worker : 4 workers au plus (limite de 12 conteneurs FFmpeg pour tout le cluster)"
+  # Au-delà de 4 workers : non testé, refusé.
+  [ ${#WORKERS[@]} -le 4 ] || die "--worker : 4 workers au plus"
   for _w in "${WORKERS[@]}"; do
     [[ "$_w" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]] || die "--worker : USER@HÔTE ou HÔTE attendu (ex. mam@192.168.1.83), reçu « $_w »"
   done
   [ "$(printf '%s\n' "${WORKERS[@]}" | sort -u | wc -l)" = ${#WORKERS[@]} ] || die "--worker : même worker indiqué deux fois"
   [ "$MODE_OPT" != compose ] || die "--worker exige le mode Swarm : incompatible avec --compose"
   MODE_OPT=swarm
-  # Plusieurs workers : but = plus de transcodages en parallèle → limite du cluster à 12 sauf --ffmpeg-max.
-  if [ ${#WORKERS[@]} -ge 2 ] && [ -z "$FFMPEG_MAX" ]; then FFMPEG_MAX=12 FFMPEG_MAX_DEFAULTED=1; fi
+  # Plusieurs workers : but = plus de transcodages en parallèle → 6 places par worker sauf --ffmpeg-max.
+  if [ ${#WORKERS[@]} -ge 2 ] && [ -z "$FFMPEG_MAX" ]; then FFMPEG_MAX=$((6 * ${#WORKERS[@]})) FFMPEG_MAX_DEFAULTED=1; fi
   WORKER_OPT=${WORKERS[0]}          # premier worker : ingest SRT (ports publiés, adresse annoncée), FFmpeg
 fi
 SSH_BIN=${MAM_SSH:-ssh}

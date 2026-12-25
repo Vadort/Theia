@@ -195,7 +195,7 @@ class LauncherRunner:
             self.http = http or UnixPoolManager(url[len("unix://"):])
             return
         self.url = url.rstrip("/")
-        # Une connexion par job FFmpeg simultané (12 au plus) : avec la taille par défaut (1), urllib3 jetait les
+        # Une connexion par job FFmpeg simultané (24 au plus) : avec la taille par défaut (1), urllib3 jetait les
         # connexions en trop (« Connection pool is full ») à chaque job parallèle.
         self.http = http or urllib3.PoolManager(retries=False, maxsize=ABSOLUTE_MAX)
 
