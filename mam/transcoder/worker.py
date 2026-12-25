@@ -1267,8 +1267,9 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
 def _docker_mode(s, queue, profile):
     """Un conteneur FFmpeg dédié par job, via le lanceur ; limite globale partagée dans Redis."""
     from mam.ffmpeg_slots import ABSOLUTE_MAX, SlotPool
-    from mam.transcoder.remote import LauncherRunner
+    from mam.transcoder.remote import LauncherRunner, start_sweeper
     runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
+    start_sweeper(s.ffmpeg_work_root)
     old_launcher_until = time.monotonic() + 180
     while True:  # le lanceur calcule la limite effective (configuration, 12 au plus, ressources du serveur)
         try:

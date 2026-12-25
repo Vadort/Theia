@@ -25,6 +25,58 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("mam.transcoder.remote")
 
+LEFTOVER_SECONDS = 6 * 3600
+_open: set[str] = set()                  # dossiers de job ouverts par ce service
+
+
+def _last_write(path: str) -> float:
+    """Écriture la plus récente dans un dossier de job (0 si illisible : déjà supprimé)."""
+    last = 0.0
+    for folder, _, names in os.walk(path):
+        for name in ("", *names):
+            try:
+                last = max(last, os.lstat(os.path.join(folder, name)).st_mtime)
+            except OSError:
+                continue
+    return last
+
+
+def sweep_workspaces(work_root: str, older: float = LEFTOVER_SECONDS) -> int:
+    """Supprime les dossiers de job laissés par un arrêt brutal (coupure de courant, service tué) : rien d'autre ne les
+    effacerait. Seulement ceux nommés comme un job, que ce service n'utilise pas, et sans écriture depuis `older` secondes."""
+    removed = 0
+    try:
+        names = os.listdir(work_root)
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(work_root, name)
+        try:
+            if str(uuid.UUID(name)) != name or name in _open or os.path.islink(path) or not os.path.isdir(path):
+                continue
+        except ValueError:
+            continue
+        last = _last_write(path)
+        if last and time.time() - last > older and name not in _open:
+            shutil.rmtree(path, ignore_errors=True)
+            removed += not os.path.exists(path)
+    if removed:
+        log.info("dossiers de travail abandonnés supprimés : %d (service arrêté brutalement)", removed,
+                 extra={"event": "work_leftovers_removed", "count": removed})
+    return removed
+
+
+def start_sweeper(work_root: str, every: float = 3600) -> None:
+    """Au démarrage, puis toutes les heures."""
+    def loop():
+        while True:
+            try:
+                sweep_workspaces(work_root)
+            except Exception:
+                log.warning("nettoyage des dossiers de travail en échec", exc_info=True, extra={"event": "work_sweep_failed"})
+            time.sleep(every)
+    threading.Thread(target=loop, name="work-sweep", daemon=True).start()
+
 
 class _UnixConnection(urllib3.connection.HTTPConnection):
     """Connexion HTTP sur un socket Unix (lanceur du même nœud)."""
@@ -194,6 +246,7 @@ class LauncherRunner:
         """Dossier du job dans le volume partagé ; supprimé à la fin, quoi qu'il arrive."""
         job_id = str(uuid.uuid4())
         path = os.path.join(self.work_root, job_id)
+        _open.add(job_id)
         os.makedirs(path, mode=0o700)
         self._local.job_id = job_id
         try:
@@ -201,6 +254,7 @@ class LauncherRunner:
         finally:
             self._local.job_id = None
             shutil.rmtree(path, ignore_errors=True)
+            _open.discard(job_id)
 
     # Proxy en direct : l'enregistrement est monté en lecture seule sur /input dans le conteneur du job.
     input_root = "/input"

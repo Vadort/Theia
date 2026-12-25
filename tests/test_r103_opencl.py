@@ -258,6 +258,18 @@ def test_gpu_model_read_from_the_driver(tmp_path):
     assert accel.detect_gpu(str(tmp_path)) == {"models": ["NVIDIA GeForce GTX 1050 Ti"], "driver": "580.196.07"}
 
 
+def test_card_that_fell_off_the_bus_is_not_shown_as_working():
+    """Le pilote liste encore une carte décrochée : seuls les essais réels disent si elle répond."""
+    from mam.transcoder.nvenc import explain_failure
+    from mam.transcoder import opencl
+    lost = [{"available": False, "reason": explain_failure("cuInit(0) failed -> CUDA_ERROR_NO_DEVICE")},
+            {"available": False, "reason": opencl.explain_failure("Failed to get number of OpenCL platforms: -1001")}]
+    assert accel.gpu_responding({"nvenc": lost[0], "opencl": lost[1]}) is False
+    assert accel.gpu_responding({"nvenc": lost[0], "opencl": {"available": True, "reason": "essai réussi"}}) is True
+    assert accel.gpu_responding({"nvenc": {"available": False, "reason": "NVENC désactivé"}, "opencl": None}) is True
+    assert accel.gpu_responding({}) is True
+
+
 def test_status_published_for_the_interface():
     import fakeredis
     r = fakeredis.FakeRedis(decode_responses=True)

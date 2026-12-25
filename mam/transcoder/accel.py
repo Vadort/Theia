@@ -40,6 +40,13 @@ def detect_gpu(root: str = "/proc/driver/nvidia") -> dict:
     return {"models": models, "driver": driver if models else None}
 
 
+def gpu_responding(state: dict) -> bool:
+    """False : le pilote liste encore la carte, mais plus aucun essai réel ne la trouve (carte décrochée du bus : /proc ne
+    change pas avant le redémarrage du serveur). Un seul essai réussi suffit à dire qu'elle répond."""
+    checks = [c for c in (state.get(name) for name in ("nvenc", "opencl", "cuda")) if c]
+    return any(c.get("available") for c in checks) or not any("carte décrochée" in str(c.get("reason")) for c in checks)
+
+
 def publisher(redis, name: str):
     """Rappel `on_status` d'un NvencDetector : publie chaque nouveau statut."""
     def publish(status) -> None:

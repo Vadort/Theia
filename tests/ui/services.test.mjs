@@ -1543,6 +1543,9 @@ test('contrôle PAD : état des accélérations, moteur des prochains envois, é
   assert.match(no.text, /CPU utilisé : aucun GPU NVIDIA accessible/);
   assert.match(accelStatus({ available: true, reason: 'x' }, { enabled: false, offText: 'FFMPEG_OPENCL=off' }).text, /Non utilisée : FFMPEG_OPENCL=off/);
   assert.deepEqual(gpuStatus({ models: ['NVIDIA GeForce GTX 1050 Ti'], driver: '580.196.07' }), { tone: 'ok', text: 'NVIDIA GeForce GTX 1050 Ti · pilote 580.196.07' });
+  const lost = gpuStatus({ models: ['NVIDIA GeForce GTX 1050 Ti'], driver: '580.196.07', responding: false });
+  assert.equal(lost.tone, 'warn');
+  assert.match(lost.text, /ne répond plus/);
   assert.equal(gpuStatus({ models: [] }).tone, 'warn');
   assert.equal(gpuStatus(null).tone, 'muted');
   // Moteur annoncé : CPU imposé, GPU désactivé, GPU disponible, GPU absent.

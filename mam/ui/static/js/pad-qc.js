@@ -39,11 +39,13 @@ export function nextEngineText(engine, state) {
   return 'Prochains envois : analyse sur CPU (aucun GPU OpenCL utilisable à la dernière vérification ; revérifié automatiquement).';
 }
 
-/** Carte graphique du serveur de transcodage : modèle et pilote, ou aucune. Fonction pure (testée). */
+/** Carte graphique du serveur de transcodage : modèle et pilote, carte qui ne répond plus, ou aucune. Fonction pure (testée). */
 export function gpuStatus(gpu) {
   if (!gpu) return { tone: 'muted', text: 'Inconnu : le service de transcodage n’a pas encore démarré.' };
   if (!gpu.models?.length) return { tone: 'warn', text: 'Aucune carte NVIDIA détectée : tout est traité sur le processeur.' };
-  return { tone: 'ok', text: `${gpu.models.join(', ')}${gpu.driver ? ` · pilote ${gpu.driver}` : ''}` };
+  const card = `${gpu.models.join(', ')}${gpu.driver ? ` · pilote ${gpu.driver}` : ''}`;
+  if (gpu.responding === false) return { tone: 'warn', text: `${card}. Carte installée, mais elle ne répond plus : éteignez complètement ce serveur, puis rallumez-le. Si cela se répète, vérifiez la carte et l’alimentation.` };
+  return { tone: 'ok', text: card };
 }
 
 /** Échantillonnage lisible. Fonction pure (testée). */

@@ -174,3 +174,32 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
     assert peak[0] == 2                             # 5 fils, mais jamais plus de 2 jobs simultanés
     assert max(waiting_seen) >= 1                   # des jobs attendaient leur tour dans la file
     assert pool.active() == 0                       # toutes les places rendues
+
+
+def test_work_folders_left_by_a_crash_are_removed(tmp_path):
+    """Coupure du serveur pendant un job : son dossier est supprimé plus tard, jamais celui d'un job en cours."""
+    import os
+    import time
+    import uuid
+    from mam.transcoder.remote import LauncherRunner, sweep_workspaces
+    old = time.time() - 7 * 3600
+
+    def folder(name, when, inner=None):
+        d = tmp_path / name
+        (d / "analyse0").mkdir(parents=True)
+        (d / "analyse0" / "f").write_text("x")
+        for p in (d / "analyse0" / "f", d / "analyse0", d):
+            os.utime(p, (when, when))
+        if inner:
+            os.utime(d / "analyse0" / "f", (inner, inner))
+        return d
+
+    dead, recent = folder(str(uuid.uuid4()), old), folder(str(uuid.uuid4()), time.time())
+    writing = folder(str(uuid.uuid4()), old, inner=time.time())          # fichier encore écrit
+    others = [folder(".sources", old), folder("mam-dbbackup-x", old)]    # autres usages du volume
+    runner = LauncherRunner("http://x", "t", str(tmp_path))
+    with runner.workspace() as work:
+        os.utime(work, (old, old))
+        assert sweep_workspaces(str(tmp_path)) == 1
+        assert not dead.exists() and os.path.isdir(work) and all(d.exists() for d in (recent, writing, *others))
+    assert not os.path.exists(work) and sweep_workspaces(str(tmp_path / "absent")) == 0

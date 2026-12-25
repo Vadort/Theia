@@ -32,6 +32,8 @@ Première version publique, en préparation (0.1.0).
 - Brique « Incrustation » : le logo prend enfin la largeur demandée, en pourcentage de la vidéo (il sortait beaucoup trop petit), et le
   reste de l'image garde ses couleurs exactes
 - GPU : un serveur trop chargé pour répondre n'est plus pris pour une carte absente
+- Paramètres, « GPU détecté » : affiche « Non » quand la carte ne répond plus, au lieu de « Oui »
+- Coupure brutale d'un worker : les fichiers temporaires des jobs interrompus sont supprimés, au lieu de rester sur son disque
 - Grafana, « Conteneurs et nœuds » : utilisation, mémoire, encodeur, décodeur et température de la carte graphique
 - Traitements : à priorité égale, proxys, vignettes et formes d'onde des médias déposés passent avant les briques de workflow (avance de 30 min au plus) ; forme d'onde relevée pendant l'encodage du proxy, un conteneur de moins par média
 - Métriques : l'attente d'une place FFmpeg n'est plus comptée comme une erreur

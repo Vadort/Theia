@@ -105,6 +105,7 @@ class ResourcesOut(BaseModel):
 class GpuOut(BaseModel):
     models: list[str] = Field(default_factory=list, description="cartes NVIDIA vues par le pilote ; vide : aucune")
     driver: str | None = Field(None, description="version du pilote NVIDIA")
+    responding: bool = Field(True, description="False : carte vue par le pilote, mais introuvable à tous les essais (décrochée)")
 
 
 class RefreshOut(BaseModel):
@@ -140,7 +141,8 @@ def _accel_state(queue: TaskQueue) -> AccelStateOut:
         data = accel.read(queue.r)
     except Exception:
         data = {}
-    return AccelStateOut(refresh=data.get("refresh"), gpu=data.get("gpu"), opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
+    gpu = {**data["gpu"], "responding": accel.gpu_responding(data)} if data.get("gpu") else None
+    return AccelStateOut(refresh=data.get("refresh"), gpu=gpu, opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
                          opencl_enabled=get_settings().ffmpeg_opencl != "off")
 
 
