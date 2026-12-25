@@ -72,7 +72,7 @@ def test_ocr_brick_markers_and_field(media_world, monkeypatch):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
 def test_ocr_by_scene_reports_progress_on_a_still_video(tmp_path):
-    """Vidéo fixe : une seule image à lire, mais FFmpeg doit annoncer son avancement jusqu'au bout."""
+    """Vidéo fixe : une seule image à lire, mais FFmpeg (7.1, celui de Theia) doit annoncer son avancement jusqu'au bout."""
     (tmp_path / "frames").mkdir()
     src = tmp_path / "s.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=4", "-c:v", "mpeg4", str(src)], check=True, timeout=60)

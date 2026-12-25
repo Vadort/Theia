@@ -45,11 +45,11 @@ jobs:
           sudo apt-get install -yq --no-install-recommends ffmpeg
           pip install -c requirements.lock -e '.[dev]'
       # Sans les tests test_real_* : vrais encodages, à lancer sur une machine avec l'image media (docs/development.md).
-      # Mesures vidéo exactes (EBU R 103) : travail « mesures », avec le FFmpeg de l'image de Theia.
+      # Mesures vidéo exactes (EBU R 103), avancement de l'OCR : travail « mesures », avec le FFmpeg de l'image de Theia.
       - name: Tests Python
         run: |
           ls -S tests/test_*.py | grep -vE 'test_r103_opencl|test_send_pad' | awk 'NR % 4 == ${{ matrix.part }} - 1' > part.txt
-          python -m pytest -q -k "not test_real" -o faulthandler_timeout=300 $(cat part.txt)
+          python -m pytest -q -k "not test_real and not test_ocr_by_scene_reports_progress" -o faulthandler_timeout=300 $(cat part.txt)
 
   mesures:
     name: mesures vidéo (FFmpeg de Theia)
@@ -64,4 +64,4 @@ jobs:
           apt-get update -q
           apt-get install -yq --no-install-recommends ffmpeg
           pip install -c requirements.lock -e '.[dev]'
-      - run: python -m pytest -q -k "not test_real" tests/test_r103_opencl.py tests/test_send_pad.py
+      - run: python -m pytest -q -k "not test_real" tests/test_r103_opencl.py tests/test_send_pad.py tests/test_workflow_ocr.py::test_ocr_by_scene_reports_progress_on_a_still_video
