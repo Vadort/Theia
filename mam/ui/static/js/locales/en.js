@@ -1088,6 +1088,7 @@ export const EN = {
 "Déclencheur": "Trigger",
 "Déclencheurs": "Triggers",
 "Décocher le champ Oui / non (facultatif)": "Untick the yes / no field (optional)",
+"Décoché : livre le fichier produit tel quel ; pour l'original, le format pivot s'il y en a un. Sans contrôle PAD, comme « Envoyer quand même ».": "Unchecked: delivers the produced file as is; for the original, the pivot format if there is one. No PAD check, like “Send anyway”.",
 "Décoché : livre le format pivot (ou l'original tel quel) sans contrôle PAD, comme « Envoyer quand même ».": "Unticked: delivers the mezzanine format (or the original as is) without the PAD check, like “Send anyway”.",
 "Déconnecter": "Disconnect",
 "Déconnectez d'abord le stockage : seul un stockage déconnecté peut être supprimé.": "Disconnect the storage first: only a disconnected storage can be deleted.",
