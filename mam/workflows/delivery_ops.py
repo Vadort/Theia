@@ -176,11 +176,18 @@ def subtitles_args(o: dict, src: str | None, sub: str, dst: str, ext: str, enc_p
 MAX_MARKERS = 500
 
 
-def scenes_args(src: str, work: str, threshold: float, threads: int = 2) -> list[str]:
+# Division par deux exacte sur la carte : une moyenne de pixels, sans crénelage.
+HALF_CUDA = "scale_cuda=trunc(iw/4)*2:trunc(ih/4)*2:interp_algo=bilinear,"
+
+
+def scenes_args(src: str, work: str, threshold: float, threads: int = 2, halves: int = 0) -> list[str]:
+    """`halves` : images gardées sur la carte (mam.transcoder.gpu, mode « full ») et divisées par deux, une ou deux fois,
+    avant d'en sortir pour l'analyse."""
+    shrink = HALF_CUDA * halves + "hwdownload,format=nv12," if halves else ""
     # Toutes les images vont jusqu'à la sortie, seuls les changements de plan sont écrits : si `select` les écartait, une vidéo
     # sans changement de plan n'avancerait jamais aux yeux de la surveillance, qui l'arrêtait à tort au bout de 5 min.
     return ["-i", src, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf",
-            f"scale=320:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score:value={threshold:.3f}:function=greater:file={work}/scenes.txt",
+            f"{shrink}scale=320:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score:value={threshold:.3f}:function=greater:file={work}/scenes.txt",
             "-threads", str(max(1, threads)), "-f", "null", "-"]
 
 

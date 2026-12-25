@@ -54,6 +54,14 @@ def test_live_args_nvenc_same_hls_with_gpu_encoder():
     assert all(isinstance(a, str) for a in args) and len(args) <= 64                  # limite du lanceur
 
 
+def test_live_args_whole_chain_on_the_card():
+    args = live.live_args("/input/stream.ts", "/work/j", Profile(threads=2, proxy_max_height=720), 20, nvenc=True, cuda=True)
+    assert args[:6] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-follow", "1"] and "-pix_fmt" not in args
+    vf = args[args.index("-vf") + 1]
+    assert vf.startswith("yadif_cuda=deint=interlaced,scale_cuda=-2:") and vf.endswith(":format=nv12")
+    assert len(args) <= 64                                                            # limite du lanceur
+
+
 def test_parse_ffmpeg_playlist_keeps_only_ordered_known_segments():
     text = ("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.000000,\nseg_00000.m4s\n#EXTINF:1.960000,\nseg_00001.m4s\n"
             "#EXTINF:2.0,\nseg_00003.m4s\n#EXTINF:2.0,\nseg_00004.m4s\n")
@@ -537,7 +545,7 @@ def test_live_nvenc_refused_at_start_is_rerun_on_cpu(tx):
 
     def ffmpeg(args, timeout, **extra):
         calls.append((args[args.index("-c:v") + 1], extra))
-        if len(calls) == 1:
+        if len(calls) <= 2:
             with open(os.path.join(os.path.dirname(args[-1]), "init.mp4"), "wb") as f:
                 f.write(b"partiel")
             raise FFmpegError("OpenEncodeSessionEx failed: out of memory")
@@ -545,11 +553,31 @@ def test_live_nvenc_refused_at_start_is_rerun_on_cpu(tx):
     t = make(tx, ffmpeg)
     t.nvenc = _gpu()
     t.process_live(str(rid))
-    assert calls == [("h264_nvenc", {"gpu": True}), ("libx264", {})]
+    assert calls == [("h264_nvenc", {"gpu": True})] * 2 + [("libx264", {})]            # avec, puis sans décodage par la carte
     r = get(Session, rid)
     assert r.live_status == "complete" and r.live_segments == [2.0, 2.0]
     assert store.objects[live.init_key(rid)] == (b"init", "video/mp4")                # rien du premier essai
     assert not t.nvenc.status().available                                             # NVENC invalidé
+
+
+def test_live_stream_the_card_cannot_decode_keeps_nvenc(tx):
+    """Flux 4:2:2 : décodage par le processeur, encodage toujours par la carte, qui n'est pas écartée."""
+    from mam.transcoder.ffmpeg import FFmpegError
+    Session, queue, store = tx
+    rid, _ = add_recording(Session)
+    calls = []
+    ok = fake_live_ffmpeg(Session, rid, {}, segments=2, end_reception=True)
+
+    def ffmpeg(args, timeout, **extra):
+        calls.append("-hwaccel" in args)
+        if calls[-1]:
+            raise FFmpegError("Impossible to convert between the formats supported by the filter")
+        ok(args, timeout, **extra)
+    t = make(tx, ffmpeg)
+    t.nvenc = _gpu()
+    t.process_live(str(rid))
+    assert calls == [True, False] and t.nvenc.status().available
+    assert get(Session, rid).live_status == "complete"
 
 
 def test_live_nvenc_failure_after_segments_is_not_restarted(tx):

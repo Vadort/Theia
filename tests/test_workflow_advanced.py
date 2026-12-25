@@ -81,6 +81,8 @@ def test_op_options_and_ffmpeg_args(tmp_path):
     ov = media_ops.clean_op("overlay", {"logo": True, "logo_asset": "A1B2C3", "text": "VALIDATION", "bitc": True})
     a = media_ops.op_args(ov, "/w/s", "/w/o.mp4", "/w", info, {"logo": "/w/logo.png", "text_file": "/w/text.txt"})
     graph = a[a.index("-filter_complex") + 1]
+    # Logo : largeur en pourcentage de la vidéo (« iw »), et non de lui-même (« main_w »).
+    assert f"scale2ref=w=trunc(iw*{ov['logo_width']}/200)*2" in graph
     assert "scale2ref" in graph and "textfile=/w/text.txt" in graph and "timecode='01\\:00\\:00\\:00'" in graph
     sl = media_ops.clean_op("slate", {"mode": "alone", "bars": 10, "slate": 5, "black": 1})
     a = media_ops.op_args(sl, None, "/w/o.mov", "/w", {}, {"lines_file": "/w/lines.txt"})

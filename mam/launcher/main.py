@@ -550,9 +550,15 @@ class Launcher:
                 self.active[str(job.job_id)] = cid
             except Exception as exc:
                 text = str(exc)
+                if not ("nvidia" in text.lower() or "device driver" in text.lower()):
+                    # Docker lent ou injoignable (serveur très chargé) : ne dit rien de la carte. Constaté en test de charge :
+                    # la carte était déclarée absente, et un job partait sur le processeur.
+                    log.warning(f"essai de {name} non démarré : état précédent gardé, nouvel essai à la prochaine demande", exc_info=True,
+                                extra={"event": "gpu_check_interrupted", "api": api})
+                    return {k: cached[k] for k in ("available", "reason")} if cached else \
+                        {"available": False, "reason": f"conteneur d'essai {name} impossible : {text[:200]}", "conclusive": False}
                 reason = ("aucun GPU NVIDIA attribuable aux conteneurs (runtime NVIDIA / nvidia-container-toolkit absent "
-                          "sur l'hôte)") if "nvidia" in text.lower() or "device driver" in text.lower() else \
-                    f"conteneur d'essai {name} impossible : {text[:200]}"
+                          "sur l'hôte)")
                 self._gpu[api] = {"available": False, "reason": reason, "checked_at": now}
                 return {"available": False, "reason": reason}
         try:

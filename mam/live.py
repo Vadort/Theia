@@ -52,17 +52,24 @@ def segment_key(recording_id, index: int) -> str:
     return f"live/{recording_id}/seg_{index:05d}.m4s"
 
 
-def live_args(src: str, out_dir: str, profile: Profile, idle_seconds: int, nvenc: bool = False) -> list[str]:
+def live_args(src: str, out_dir: str, profile: Profile, idle_seconds: int, nvenc: bool = False, cuda: bool = False) -> list[str]:
     """FFmpeg : suit le fichier en cours d'écriture (fin après `idle_seconds` sans nouvelle donnée), proxy
     H.264 High 4:2:0 + AAC stéréo comme le proxy définitif, image clé toutes les 2 s (segments réguliers et
     indépendants), HLS fMP4 en liste « EVENT » (segments ajoutés, jamais retirés). `nvenc` : encodage vidéo par le
-    GPU NVIDIA (mêmes réglages que le proxy définitif en NVENC), ce qui laisse le CPU aux autres jobs."""
+    GPU NVIDIA (mêmes réglages que le proxy définitif en NVENC), ce qui laisse le CPU aux autres jobs ; `cuda` : décodage,
+    désentrelacement et taille aussi, l'image ne quitte pas la carte (source 4:2:0 ; refusé dès le départ sinon)."""
     # Images clés aux seuls instants forcés (pas de coupure de scène) : IDR avec NVENC, segments indépendants.
     gop = ["-forced-idr", "1", "-no-scenecut", "1"] if nvenc else ["-sc_threshold", "0"]
-    return ["-follow", "1", "-rw_timeout", str(int(idle_seconds) * 1_000_000), "-i", src,
+    height = f"'trunc(min({profile.proxy_max_height},ih)/2)*2'"
+    encoder = video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc)
+    vf, hw = f"yadif=deint=interlaced,scale=-2:{height}", []
+    if cuda and nvenc:
+        vf, hw = f"yadif_cuda=deint=interlaced,scale_cuda=-2:{height}:format=nv12", ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        i = encoder.index("-pix_fmt")                          # image restée sur la carte : pas de conversion possible
+        encoder = encoder[:i] + encoder[i + 2:]
+    return [*hw, "-follow", "1", "-rw_timeout", str(int(idle_seconds) * 1_000_000), "-i", src,
             "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-            "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
-            *video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc),
+            "-vf", vf, *encoder,
             "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})", *gop,
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
             "-threads", str(profile.threads),

@@ -1970,7 +1970,13 @@ class MediaRunner:
                 duration = None
             self._step(job_id, "détection des changements de plan", 8)
             args = dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads)
-            self._ff_attempts(job_id, self._decode_attempts(args, src, info), duration, 8, 98)
+            attempts = self._decode_attempts(args, src, info)
+            halves = 2 if (h := (self._size(info) or (0, 0))[1]) >= 720 else 1 if h >= 480 else 0      # petite image : rien à gagner
+            if halves and self._decode_mode(info) == "full":
+                from mam.transcoder.gpu import with_hwaccel
+                attempts.insert(0, ("gpu-full", with_hwaccel(dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads,
+                                                                              halves), src, True), True))
+            self._ff_attempts(job_id, attempts, duration, 8, 98)
             try:
                 with open(os.path.join(work, "scenes.txt"), encoding="utf-8", errors="replace") as f:
                     return {"scenes": dops.parse_scenes(f.read())}

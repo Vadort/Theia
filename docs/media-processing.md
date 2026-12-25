@@ -107,11 +107,13 @@ DNxHR) restent décodés par le processeur.
 | Proxy | décodage, désentrelacement, taille, encodage | 21,2 → 8,6 s |
 | Transcoder vers H.264 / H.265 | décodage, encodage, et image gardée sur la carte si la taille ne change pas | 10,3 → 2,4 s |
 | Transcoder vers ProRes, DNxHR, XDCAM | décodage | 11,5 → 1,5 s (décodage seul, 1080i) |
+| Proxy d'un direct | décodage, désentrelacement, taille, encodage | 19,0 → 10,2 s de processeur ² |
 | Incrustation, slate, sous-titres incrustés | décodage, encodage | 11,1 → 2,9 s |
 | Conversion HDR → SDR | conversion (OpenCL) | 108 → 27 s |
-| Plans, contrôle qualité, PSE | décodage | 9,3 → 2,8 s |
+| Plans | décodage, réduction de l'image avant l'analyse | 6,9 → 2,9 s ³ |
+| Contrôle qualité, PSE | décodage | 9,3 → 2,8 s |
 
-¹ 30 s de vidéo, conteneur à 1 cœur, GTX 1050 Ti.
+¹ 30 s de vidéo, conteneur à 1 cœur, GTX 1050 Ti. ² 40 s d'un direct 1080p, conteneur à 2 cœurs. ³ 1 min de vidéo 1080p, conteneur à 2 cœurs.
 
 Restent toujours sur le processeur : le son, les empreintes, MediaConch, les copies de flux, les vignettes et les formats pivot. La brique
 Transcoder peut aussi l'imposer (**Processeur seulement**).

@@ -154,6 +154,13 @@ def test_frame_rate_change_stays_on_the_gpu_at_the_same_size():
     assert ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(1920, 1080), {"text_file": "/w/t"}) is None
 
 
+def test_scene_detection_shrinks_on_the_gpu():
+    from mam.workflows import delivery_ops as d
+    vf = d.scenes_args("/w/s", "/w", 0.4, halves=2)
+    assert vf[vf.index("-vf") + 1].count("scale_cuda=") == 2 and "hwdownload,format=nv12,scale=320:-2," in vf[vf.index("-vf") + 1]
+    assert "cuda" not in " ".join(d.scenes_args("/w/s", "/w", 0.4))
+
+
 # --- Briques Agrandir / Réduire ---------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("op,size,source,expected", [

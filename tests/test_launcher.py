@@ -208,6 +208,33 @@ def test_gpu_test_container_is_never_reaped_during_the_check(setup):
     assert backend.containers == {} and launcher.active == {}             # supprimé à la fin, plus suivi
 
 
+def test_slow_docker_is_not_a_missing_gpu(monkeypatch):
+    """Docker trop lent pour démarrer l'essai (serveur très chargé) : la carte reconnue juste avant reste utilisée."""
+    from mam.launcher.main import Launcher
+    lau = Launcher.__new__(Launcher)
+    lau.s = type("S", (), {f"{a}_{k}": v for a in ("nvenc", "opencl", "cuda") for k, v in (("mode", "auto"), ("check_seconds", 300))})()
+    lau.lock, lau.active, lau.limit = threading.RLock(), {}, 4
+    lau._spec = lambda job, cmd: {"host_config": {}}
+    lau._with_gpu = lambda spec: spec
+    lau._cpu_running = lambda running: 0
+
+    class Slow:
+        error = "UnixHTTPConnectionPool(host='localhost', port=None): Read timed out. (read timeout=30)"
+
+        def jobs(self):
+            return []
+
+        def run(self, name, spec):
+            raise RuntimeError(self.error)
+    lau.backend = Slow()
+    lau._gpu = {}
+    assert lau.gpu_status("nvenc")["conclusive"] is False and lau._gpu == {}         # rien de connu : à refaire bientôt
+    lau._gpu = {"nvenc": {"available": True, "reason": "ok", "checked_at": 0}}
+    assert lau.gpu_status("nvenc") == {"available": True, "reason": "ok"}
+    Slow.error = 'could not select device driver "nvidia" with capabilities: [[gpu]]'
+    assert lau.gpu_status("nvenc")["available"] is False and lau._gpu["nvenc"]["available"] is False
+
+
 def test_gpu_check_interrupted_is_reported_not_raised(setup):
     _, backend, launcher = setup
 

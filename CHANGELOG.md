@@ -27,6 +27,11 @@ Première version publique, en préparation (0.1.0).
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
 - Briques « Marqueurs » et OCR : une longue vidéo sans changement de plan n'est plus arrêtée à tort (« FFmpeg ne progresse plus »)
 - Subclips supprimés pendant le recalcul de leur proxy : leurs fichiers ne restent plus dans le stockage objet
+- Carte graphique : proxys des directs entièrement sur la carte et recherche des plans réduite par la carte quand la source s'y prête ;
+  sinon, le processeur prend le relais
+- Brique « Incrustation » : le logo prend enfin la largeur demandée, en pourcentage de la vidéo (il sortait beaucoup trop petit), et le
+  reste de l'image garde ses couleurs exactes
+- GPU : un serveur trop chargé pour répondre n'est plus pris pour une carte absente
 - Grafana, « Conteneurs et nœuds » : utilisation, mémoire, encodeur, décodeur et température de la carte graphique
 - Traitements : à priorité égale, proxys, vignettes et formes d'onde des médias déposés passent avant les briques de workflow (avance de 30 min au plus) ; forme d'onde relevée pendant l'encodage du proxy, un conteneur de moins par média
 - Métriques : l'attente d'une place FFmpeg n'est plus comptée comme une erreur

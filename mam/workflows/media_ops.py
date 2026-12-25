@@ -380,6 +380,9 @@ def _drawtext(textfile: str, pos: str, size_pct: int, margin: int, box: bool, fo
 
 # --- Arguments FFmpeg --------------------------------------------------------------------------------------------
 
+OVERLAY_FORMATS = {"yuv420p": "yuv420", "yuv420p10le": "yuv420p10", "yuv422p": "yuv422", "yuv422p10le": "yuv422p10", "yuv444p": "yuv444"}
+
+
 def opencl_tonemap(o: dict) -> bool:
     """Conversion HDR → SDR possible sur GPU (tonemap_opencl : ~4 fois plus rapide que zscale + tonemap sur CPU) :
     luminance nominale de 100 cd/m² seulement (référence fixe du filtre OpenCL ; sinon résultat différent du CPU)."""
@@ -465,9 +468,12 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
         if o["logo"]:
             inputs += ["-loop", "1", "-i", extra["logo"]]
             x, y = _pos(o["logo_position"], f"main_h*{o['margin']}/100", "overlay_w", "overlay_h", "main_w", "main_h")
-            graph.append(f"[1:v][0:v:0]scale2ref=w=main_w*{o['logo_width']}/100:h=ow*ih/iw[lg][base]")
+            # scale2ref : « iw » est la largeur de la vidéo (référence), « main_w » et « main_h » la taille du logo lui-même.
+            graph.append(f"[1:v][0:v:0]scale2ref=w=trunc(iw*{o['logo_width']}/200)*2:h=trunc(ow*main_h/main_w/2)*2[lg][base]")
             graph.append(f"[lg]format=rgba,colorchannelmixer=aa={o['logo_opacity'] / 100:.2f}[lga]")
-            graph.append(f"[base][lga]overlay=x={x}:y={y}:shortest=1:format=auto[o1]")
+            # Mélange dans le format de la source : « auto » passait toute l'image par le RVB, avec une perte de netteté des couleurs.
+            pix = (next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"), {}).get("pix_fmt") or "")
+            graph.append(f"[base][lga]overlay=x={x}:y={y}:shortest=1:format={OVERLAY_FORMATS.get(pix, 'auto')}[o1]")
             last = "[o1]"
         texts = []
         if extra.get("text_file"):
