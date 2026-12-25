@@ -172,3 +172,77 @@ def test_original_on_a_network_storage_is_versioned_from_its_file(tmp_path):
     path.write_bytes(b"2" * 100)
     os.utime(path, ns=(1, 1))
     assert store.version(key)[0] != before[0]
+
+
+STEREO = [{"codec_type": "audio", "channels": 2, "sample_rate": "48000"}]
+
+
+def test_loudness_is_measured_once_per_file_version(tmp_path, monkeypatch):
+    from mam.workflows import source_cache as sc
+    c, full = cache(tmp_path), {"integrated": -30.0, "true_peak": -1.0}
+    c.remember("k", "v1", "stereo", full)
+    assert c.measure("k", "v1", "stereo") == full and c.measure("k", "v2", "stereo") is None     # fichier remplacé : à refaire
+    c.remember("k", "v1", "main", {"integrated": None})
+    c.remember("k", "", "stereo", full)
+    assert c.measure("k", "v1", "main") is None and c.measure("k", "", "stereo") is None
+    monkeypatch.setattr(sc, "MAX_MEASURES", 2)
+    c.remember("a", "v", "main", full)
+    c.remember("b", "v", "main", full)
+    assert len(c._measures) == 2 and c.measure("k", "v1", "stereo") is None
+    # Piste stéréo 48 kHz : même calcul pour les deux briques ; sinon chacune garde sa mesure.
+    assert sc.loudness_name({"streams": STEREO}, "main") == sc.loudness_name({"streams": STEREO}, "first") == "stereo"
+    for other in ({"channels": 1}, {"channels": 6}, {"sample_rate": "44100"}):
+        assert sc.loudness_name({"streams": [{**STEREO[0], **other}]}, "main") == "main"
+
+
+def test_bricks_reuse_the_loudness_except_for_subclips(media_world, tmp_path):  # noqa: F811
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+
+    class Storage:
+        def version(self, key):
+            return "etag", 100
+
+        def download(self, key, f):
+            f.write(b"x" * 100)
+    c, ran = cache(tmp_path), []
+    r = media.MediaRunner(Session, Storage(), str(tmp), require_mount=False, source_cache=c,
+                          probe=lambda *a: {"streams": STEREO, "format": {"duration": "10"}})
+    r._step = lambda *a, **k: None
+
+    def ff(job_id, args, *a):
+        ran.append(args)
+        with open(args[args.index("-af") + 1].rsplit("file=", 1)[1], "w") as f:
+            f.write("lavfi.r128.I=-20.0\nlavfi.r128.LRA=5.0\nlavfi.r128.true_peak=0.5\n")
+    r._ff = ff
+    p = {"source_key": "originals/1", "measure": "loudness"}
+    first = r._analyze("j", p)
+    assert first["vars"]["loudness"] == -20.0 and r._analyze("j", p) == first and len(ran) == 1
+    assert r._known_r128({"streams": STEREO}, "main")["integrated"] == -20.0                   # reprise par « Correction de sonie »
+    media._CURRENT.clip = [1.0, 2.0]
+    try:
+        assert r._known_r128({"streams": STEREO}, "main") is None
+    finally:
+        media._CURRENT.clip = None
+
+
+def test_proxy_shares_the_loudness_of_a_stereo_source(tmp_path):
+    """Relevée par une sortie à part : les arguments du proxy lui-même ne changent pas."""
+    from types import SimpleNamespace as N
+
+    from mam.transcoder.ffmpeg import Profile, proxy_args
+    from mam.transcoder.worker import Transcoder
+    a, b = proxy_args("/w/s", "/w/p", Profile()), proxy_args("/w/s", "/w/p", Profile(), loudness="/w/r128.txt")
+    i = b.index("null") + 2
+    assert b[:2] + b[i:] == a and "ebur128=peak=true" in b[b.index("-af") + 1]
+    c = cache(tmp_path)
+    (tmp_path / "r128.txt").write_text("lavfi.r128.I=-23.0\nlavfi.r128.true_peak=0.5\n")
+    streams = list(STEREO)
+    t = N(_job=N(peaks=(str(tmp_path / "peaks.txt"), 0.1), source=("k", "v"), clip=None, loudness=None), source_cache=c, timeout=1,
+          probe=lambda *x: {"streams": streams})
+    Transcoder._peaks_for(t, "s")
+    Transcoder._share_loudness(t)
+    assert c.measure("k", "v", "stereo")["integrated"] == -23.0
+    for change in ({"clip": (0, 1)}, {"source": None}):
+        t._job = N(**{**vars(t._job), "loudness": None, "source": ("k", "v"), "clip": None, **change})
+        Transcoder._peaks_for(t, "s")
+        assert t._job.loudness is None

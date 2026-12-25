@@ -75,6 +75,7 @@ Avec 4 cœurs, une carte NVIDIA et 4 places de chaque sorte : jusqu'à **8 conte
 - Un proxy ou un pivot n'a **pas de durée fixe** : il n'est arrêté que si FFmpeg n'avance plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond
   `FFMPEG_MAX_JOB_SECONDS`. Une vignette a `FFMPEG_TIMEOUT_SECONDS`.
 - Si un worker ou le lanceur s'arrête, ses places sont rendues, ses conteneurs supprimés et ses tâches reprises.
+- Après une coupure brutale (panne de courant), les fichiers temporaires des jobs interrompus sont supprimés au bout de 6 h sans activité.
 - Si un média est supprimé pendant un calcul, le résultat est effacé.
 
 ### Mise en place
@@ -154,7 +155,8 @@ qui calculerait faux n'est jamais utilisée.
 | Programmes courts | option « toutes les images » jusqu'à 2 min |
 
 **GPU détecté** donne le modèle et le pilote de la carte. **Revérifier** refait tout de suite un vrai essai d'OpenCL et de NVENC, sans
-attendre `FFMPEG_*_CHECK_SECONDS`. Un lanceur qui redémarre n'est pas affiché comme une carte absente : l'essai est refait 15 s plus tard.
+attendre `FFMPEG_*_CHECK_SECONDS`. **Non**, avec le nom de la carte : elle est installée mais ne répond plus ; éteignez complètement le
+serveur, puis rallumez-le. Un lanceur qui redémarre n'est pas affiché comme une carte absente : l'essai est refait 15 s plus tard.
 
 La sonie est toujours mesurée sur tout le programme. Le moteur utilisé est écrit dans le rapport de l'envoi. Cette analyse occupe une place CPU,
 même sur la carte.
@@ -167,6 +169,15 @@ et droite en bas. Chaque colonne garde la crête la plus forte : aucun pic n'est
 
 `GET /assets/{id}/waveform` renvoie une mesure par dixième de seconde (plus espacées au-delà de 50 min), en JSON :
 `{v, bucket, duration, channels, floor_db, peaks}`.
+
+## Mesure de sonie partagée
+
+La sonie (EBU R 128) d'un son stéréo à 48 kHz est relevée pendant l'encodage du proxy, puis reprise par les briques **Analyse** et
+**Correction de sonie** : le son n'est plus relu à chaque brique. Le chiffre est le même que celui d'une mesure séparée.
+
+La mesure est liée à la version exacte du fichier et gardée en mémoire sur le worker. Elle est refaite si le fichier change, après un
+redémarrage et pour un subclip. Un autre format de son est mesuré par la première brique qui en a besoin. Le résultat d'une
+**Correction de sonie** est toujours mesuré à neuf.
 
 ## Format pivot
 

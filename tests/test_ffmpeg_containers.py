@@ -203,3 +203,27 @@ def test_work_folders_left_by_a_crash_are_removed(tmp_path):
         assert sweep_workspaces(str(tmp_path)) == 1
         assert not dead.exists() and os.path.isdir(work) and all(d.exists() for d in (recent, writing, *others))
     assert not os.path.exists(work) and sweep_workspaces(str(tmp_path / "absent")) == 0
+
+
+def test_finished_job_is_kept_when_docker_holds_the_lock(tmp_path, monkeypatch):
+    """Docker lent : un autre lancement garde le verrou plus longtemps que l'attente permise. Le job terminé est rendu
+    normalement, et oublié : il peut être relancé."""
+    monkeypatch.setenv("FFMPEG_WORK_ROOT", str(tmp_path))
+    monkeypatch.setenv("LAUNCHER_TOKEN", TOKEN)
+    launcher = Launcher(WritingBackend(), Settings())
+    launcher.lock.wait = 0.05
+    launcher.active["j"] = "c"
+    launcher.gpu_jobs.add("j")
+    held, free = threading.Event(), threading.Event()
+
+    def slow():
+        with launcher.lock:
+            held.set()
+            free.wait(5)
+    t = threading.Thread(target=slow)
+    t.start()
+    held.wait(5)
+    threading.Timer(0.3, free.set).start()
+    launcher.cleanup("j", "c")
+    t.join(5)
+    assert launcher.active == {} and launcher.gpu_jobs == set()

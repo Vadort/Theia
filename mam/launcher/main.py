@@ -71,6 +71,7 @@ SEND_DIR_RE = __import__("re").compile(r"\.theia-send-[0-9a-f]{8}-[0-9a-f]{4}-[0
 SEGMENT_RE = __import__("re").compile(r"[A-Za-z0-9 _.@()+-]{1,200}")
 REAP_EVERY_SECONDS = 30
 DOCKER_TIMEOUT = 30          # appels Docker courts (liste, création, suppression) : jamais d'attente sans fin
+SEED_TIMEOUT = 5             # dépôt facultatif des filtres CUDA, fait sous le verrou : jamais de longue attente
 LOCK_WAIT_SECONDS = 30       # attente maximale du verrou interne par une requête (sinon 503 : le transcoder réessaie)
 LOCK_STUCK_SECONDS = 120     # verrou tenu plus longtemps : lanceur déclaré en mauvaise santé (Swarm le remplace)
 
@@ -201,7 +202,11 @@ class DockerBackend:
                                               environment=spec.get("environment"))
         if spec.get("seed"):                         # (dossier du job, archive) : filtres CUDA déjà compilés
             try:
-                self.api.put_archive(container["Id"], *spec["seed"])
+                api = self._own_client(SEED_TIMEOUT)
+                try:
+                    api.put_archive(container["Id"], *spec["seed"])
+                finally:
+                    api.close()
             except Exception:
                 log.warning("filtres CUDA compilés non déposés dans le dossier du job : il les recompilera", exc_info=True,
                             extra={"event": "cuda_seed_failed"})
@@ -749,10 +754,17 @@ class Launcher:
         except Exception:
             log.warning("conteneur FFmpeg terminé non supprimé : le nettoyage périodique s'en chargera", exc_info=True, extra={"event": "ffmpeg_container_not_removed"})
         finally:
-            with self.lock:
-                self.active.pop(job_id, None)
-                self.weights.pop(job_id, None)
-                self.gpu_jobs.discard(job_id)
+            # Docker lent : le verrou peut tarder. Attendu jusqu'au bout, sinon un job réussi passe pour interrompu, est refait,
+            # puis refusé (« job déjà en cours ») faute d'avoir été oublié ici (test de charge du 25/12/2026).
+            while True:
+                try:
+                    with self.lock:
+                        self.active.pop(job_id, None)
+                        self.weights.pop(job_id, None)
+                        self.gpu_jobs.discard(job_id)
+                    break
+                except LockTimeout:
+                    log.info("verrou du lanceur occupé (Docker lent) : fin du job enregistrée dès qu'il se libère")
 
     def stop_job(self, job_id: str) -> bool:
         with self.lock:

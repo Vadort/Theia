@@ -58,7 +58,8 @@ def thumbnail_args(src: str, dst: str, profile: Profile, seek: float | None = No
 
 
 def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: str | None = None,
-               peaks: tuple[str, float] | None = None) -> list[str]:
+               peaks: tuple[str, float] | None = None, loudness: str | None = None) -> list[str]:
+    # `loudness` (fichier) : sonie EBU R 128 de la 1re piste relevée de même, pour les briques des workflows.
     # `peaks` (fichier, tranche) : crêtes audio relevées pendant l'encodage, par une première sortie (source avec du son).
     # Désentrelacement des seules images entrelacées (sources broadcast 1080i), hauteur et largeur paires
     # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz ; ni sous-titres, ni
@@ -74,7 +75,7 @@ def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: s
         # Images restées sur le GPU (NV12, 4:2:0 8 bits) : une conversion « -pix_fmt » est impossible (NVENC refuse).
         i = encoder.index("-pix_fmt")
         encoder = encoder[:i] + encoder[i + 2:]
-    return [*hw, "-i", src, *(peaks_output(*peaks) if peaks else []), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+    return [*hw, "-i", src, *(peaks_output(*peaks) if peaks else []), *(loudness_output(loudness) if loudness else []), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-vf", vf,
             # Encodeur : libx264 (mode actuel) ou h264_nvenc (GPU NVIDIA disponible) ; filtres, profil, audio et
             # conteneur identiques (mam.transcoder.nvenc).
@@ -110,6 +111,11 @@ def peaks_output(out: str, bucket: float) -> list[str]:
              "astats=metadata=1:reset=1:measure_perchannel=Peak_level:measure_overall=none,"
              f"ametadata=mode=print:file={out}")
     return ["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", graph, "-f", "null", "-"]
+
+
+def loudness_output(out: str) -> list[str]:
+    """Sortie FFmpeg qui n'écrit que la sonie : même filtre que la brique « Analyser » (mam.workflows.media_ops)."""
+    return ["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", f"ebur128=peak=true:metadata=1,ametadata=mode=print:file={out}", "-f", "null", "-"]
 
 
 def parse_waveform(text: str, bucket: float, duration: float | None) -> dict:

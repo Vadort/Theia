@@ -217,6 +217,19 @@ Voir [workflows.md](workflows.md#réglages).
 | `OTEL_SAMPLE_RATIO` | `0.2` | part des demandes tracées |
 | `METRICS_ADDR`, `METRICS_PORT` | `0.0.0.0`, 9100 | écoute des métriques (port jamais publié) |
 
+### Réglages rarement utiles
+
+Les valeurs par défaut conviennent presque toujours.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `LDAP_POLL_SECONDS`, `LDAP_TIMEOUT_SECONDS` | `30`, `10` | recherche d'une synchronisation à lancer ; délai de réponse de l'annuaire |
+| `STORAGE_POLL_SECONDS` | `10` | vérification des montages SMB/NFS |
+| `INGEST_POLL_SECONDS` | `3` | prise en compte d'un enregistrement demandé |
+| `MXL_X264_PRESET`, `MXL_X264_QUANTIZER` | `veryfast`, `20` | vitesse et qualité des enregistrements MXL |
+| `GRAFANA_PUBLIC_URL`, `TRAEFIK_PUBLIC_URL` | posées par l'installation | adresses des liens de **Paramètres → Outils** |
+| `GRAFANA_PORT`, `GRAFANA_IP_PORT`, `TRAEFIK_IP_PORT` | posées par l'installation | les mêmes liens quand Theia est ouvert par adresse IP |
+
 ### Variables internes
 
 Posées par les fichiers de déploiement : **ne pas les modifier**.

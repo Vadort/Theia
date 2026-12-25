@@ -31,6 +31,9 @@ Première version publique, en préparation (0.1.0).
   sinon, le processeur prend le relais
 - Brique « Incrustation » : le logo prend enfin la largeur demandée, en pourcentage de la vidéo (il sortait beaucoup trop petit), et le
   reste de l'image garde ses couleurs exactes
+- Sonie relevée une seule fois, pendant l'encodage du proxy, puis reprise par les briques « Analyse » et « Correction de sonie »
+- Vérification du déploiement : un service de montage qui vient de démarrer n'est plus dit absent à tort
+- Docker lent quelques secondes : un job terminé n'est plus pris pour un job interrompu, puis refait
 - GPU : un serveur trop chargé pour répondre n'est plus pris pour une carte absente
 - Paramètres, « GPU détecté » : affiche « Non » quand la carte ne répond plus, au lieu de « Oui »
 - Coupure brutale d'un worker : les fichiers temporaires des jobs interrompus sont supprimés, au lieu de rester sur son disque

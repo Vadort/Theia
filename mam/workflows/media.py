@@ -1357,9 +1357,11 @@ class MediaRunner:
     def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5, shared: bool = True) -> None:
         """`shared` : copie en lecture seule, gardée pour les briques suivantes (mam.workflows.source_cache)."""
         self._step(job_id, "lecture de la source", lo)
+        _CURRENT.source = None
         version = getattr(self.storage, "version", None)
         if shared and self.source_cache is not None and version is not None:
             tag, size = version(key)
+            _CURRENT.source = (key, tag)
             self.source_cache.fetch(key, tag, size, dst, lambda f: self._get(job_id, key, f), lambda: self._step(job_id))
         else:
             with open(dst, "wb") as f:
@@ -1689,13 +1691,16 @@ class MediaRunner:
                     duration = float((info.get("format") or {}).get("duration") or 0) or None
                 except ValueError:
                     duration = None
-                self._step(job_id, "mesure de la sonie (EBU R 128)", 15)
-                self._ff(job_id, ops.analyze_args(src, work, self.threads), duration, 15, 98)
-                try:
-                    with open(os.path.join(work, "r128.txt"), encoding="utf-8", errors="replace") as f:
-                        r128 = parse_r128(f.read())
-                except FileNotFoundError:
-                    r128 = None
+                r128 = self._known_r128(info, "first")
+                if r128 is None:
+                    self._step(job_id, "mesure de la sonie (EBU R 128)", 15)
+                    self._ff(job_id, ops.analyze_args(src, work, self.threads), duration, 15, 98)
+                    try:
+                        with open(os.path.join(work, "r128.txt"), encoding="utf-8", errors="replace") as f:
+                            r128 = parse_r128(f.read())
+                        self._keep_r128(info, "first", r128)
+                    except FileNotFoundError:
+                        r128 = None
         return {"vars": ops.analyze_vars(info, r128, size)}
 
     def _transcribe(self, job_id, p: dict) -> dict:
@@ -1768,6 +1773,21 @@ class MediaRunner:
 
     # --- Briques de livraison (mam.workflows.delivery_ops) ---------------------------------------------------------
 
+    def _known_r128(self, info: dict, name: str) -> dict | None:
+        """Sonie de la source déjà mesurée (pendant son proxy ou par une autre brique) ; None : à mesurer. Un subclip n'est
+        qu'une partie du fichier : toujours mesuré."""
+        from mam.workflows.source_cache import loudness_name
+        source = getattr(_CURRENT, "source", None)
+        if self.source_cache is None or not source or getattr(_CURRENT, "clip", None):
+            return None
+        return self.source_cache.measure(*source, loudness_name(info, name))
+
+    def _keep_r128(self, info: dict, name: str, r128: dict) -> None:
+        from mam.workflows.source_cache import loudness_name
+        source = getattr(_CURRENT, "source", None)
+        if self.source_cache is not None and source and not getattr(_CURRENT, "clip", None):
+            self.source_cache.remember(*source, loudness_name(info, name), r128)
+
     def _r128(self, job_id, path: str, work: str, info: dict, name: str, lo: float, hi: float) -> dict:
         from mam import pad
         try:
@@ -1794,7 +1814,10 @@ class MediaRunner:
             if audio is None:
                 raise JobFailed("aucune piste son à corriger")
             self._step(job_id, "mesure de la sonie (EBU R 128)", 6)
-            before = self._r128(job_id, src, work, info, "before", 6, 35)
+            before = self._known_r128(info, "main")
+            if before is None:
+                before = self._r128(job_id, src, work, info, "before", 6, 35)
+                self._keep_r128(info, "main", before)
             try:
                 plan = dops.loudness_plan(before, target, peak, int(audio.get("sample_rate") or 48000))
             except ValueError as exc:

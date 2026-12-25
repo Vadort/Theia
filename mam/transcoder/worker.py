@@ -114,12 +114,14 @@ class Transcoder:
     def _copy_source(self, key: str, dst: str) -> None:
         """Original en lecture seule dans le dossier du job : une seule copie pour la vignette, le proxy, le pivot et les
         briques des workflows."""
+        self._job.source = None
         version = getattr(self.storage, "version", None)
         if self.source_cache is None or version is None:
             with open(dst, "wb") as f:
                 self.storage.download(key, f)
             return
         tag, size = version(key)
+        self._job.source = (key, tag)
         self.source_cache.fetch(key, tag, size, dst, lambda f: self.storage.download(key, f))
 
     def handle(self, task: Task) -> None:
@@ -202,6 +204,7 @@ class Transcoder:
             # Média déposé : avant les briques. Un subclip se lit déjà dans son média d'origine, et ils sont nombreux :
             # les faire passer devant retardait les workflows (test de charge du 25/12/2026).
             self._job.first = asset.subclip_id is None
+            self._job.loudness = self._job.source = None
             peaks = self._job.peaks = None               # crêtes audio relevées pendant l'encodage du proxy
             self._job.clip = clip_range(db, asset)       # subclip : seul le segment de l'original du parent est lu
 
@@ -235,6 +238,7 @@ class Transcoder:
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
                     peaks = self._read_peaks(asset.duration_seconds)
+                    self._share_loudness()
             except (PermanentError, FFmpegError) as exc:
                 deriv.status = DerivativeStatus.FAILED
                 deriv.error = str(exc)[:2000]
@@ -281,6 +285,18 @@ class Transcoder:
             data = parse_waveform(f.read(), spec[1], duration)
         return data if data["channels"] else None
 
+    def _share_loudness(self) -> None:
+        """Sonie relevée pendant l'encodage du proxy, gardée pour les briques « Analyser » et « Correction de sonie »."""
+        path, source = getattr(self._job, "loudness", None), getattr(self._job, "source", None)
+        if not path or not source or not _non_empty(path):
+            return
+        from mam.pad import parse_r128
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                self.source_cache.remember(*source, "stereo", parse_r128(f.read()))
+        except OSError:
+            log.info("sonie relevée avec le proxy illisible : les briques la mesureront", exc_info=True)
+
     def _store_waveform(self, db: Session, asset_id: uuid.UUID, data: dict) -> bool:
         """Enregistre la forme d'onde relevée avec le proxy. False : non faite, le calcul habituel est demandé."""
         fmt, _, content_type, _ = SPECS[DerivativeKind.WAVEFORM]
@@ -316,6 +332,10 @@ class Transcoder:
             streams = (self.probe(src, self.timeout) or {}).get("streams") or []
         except Exception:
             return None
+        # Sonie : seulement si elle servira telle quelle aux deux briques (1re piste stéréo à 48 kHz), et pour un média entier.
+        from mam.workflows.source_cache import loudness_name
+        if getattr(self._job, "source", None) and not getattr(self._job, "clip", None) and loudness_name({"streams": streams}, "") == "stereo":
+            self._job.loudness = os.path.join(os.path.dirname(spec[0]), "r128.txt")
         return spec if any(st.get("codec_type") == "audio" for st in streams) else None
 
     def _cut_from_proxy(self, key: str, kind: DerivativeKind, src: str, dst: str, duration: float | None, deriv_id: uuid.UUID) -> bool:
@@ -877,6 +897,7 @@ class Transcoder:
         entièrement en mode actuel, puis vérifié comme d'habitude. Mode enregistré dans le job (`encoder`)."""
         profile = self._proxy_profile(dst)
         peaks = self._peaks_for(src)
+        loud = getattr(self._job, "loudness", None)
         status = self.nvenc.status()
         fallback = None
         if status.available:
@@ -888,7 +909,7 @@ class Transcoder:
             if mode:
                 try:
                     progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-                    self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, gpu=mode, peaks=peaks), self.long_timeout,
+                    self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, gpu=mode, peaks=peaks, loudness=loud), self.long_timeout,
                              on_progress=progress, duration=duration, idle_timeout=self.idle_timeout, gpu=True)
                     if not _non_empty(dst):
                         raise PermanentError("décodage GPU : aucune sortie")
@@ -910,7 +931,7 @@ class Transcoder:
                         pass
             try:
                 progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-                self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, peaks=peaks), self.long_timeout, on_progress=progress,
+                self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, peaks=peaks, loudness=loud), self.long_timeout, on_progress=progress,
                          duration=duration, idle_timeout=self.idle_timeout, gpu=True)
                 if not _non_empty(dst):
                     raise PermanentError("NVENC n'a produit aucune sortie")
@@ -935,7 +956,7 @@ class Transcoder:
         info = encoder_info("cpu", status.reason, fallback)
         self._set_encoder(deriv_id, info)
         progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-        self._ff("proxy", proxy_args(src, dst, profile, peaks=peaks), self.long_timeout, on_progress=progress, duration=duration,
+        self._ff("proxy", proxy_args(src, dst, profile, peaks=peaks, loudness=loud), self.long_timeout, on_progress=progress, duration=duration,
                  idle_timeout=self.idle_timeout)
         self._check_proxy_room(dst, profile)
         return info

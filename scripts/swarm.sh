@@ -761,10 +761,15 @@ ensure_mounters() {   # services de montage SMB/NFS (Compose, hors pile) : déma
 }
 
 mounter_healthy() {   # mounter_healthy [COMMANDE…] : storage-mounter sain (jusqu'à 90 s après un (re)démarrage)
-  local i
+  local i state
   for i in $(seq 1 18); do
-    "$@" docker ps --filter name=storage-mounter --filter health=healthy -q 2>/dev/null | grep -q . && return 0
-    "$@" docker ps --filter name=storage-mounter --filter health=starting -q 2>/dev/null | grep -q . || return 1
+    # Un seul relevé par essai : entre deux commandes, le conteneur pouvait passer de « starting » à « healthy » et être dit absent.
+    state=$("$@" docker ps -a --filter name=storage-mounter --format '{{.State}} {{.Status}}' 2>/dev/null) || state=""
+    case "$state" in
+      *"(healthy)"*) return 0 ;;
+      *"(health: starting)"*|created*|restarting*) ;;
+      *) return 1 ;;
+    esac
     sleep 5
   done
   return 1

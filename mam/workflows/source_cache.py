@@ -8,6 +8,8 @@ dossier de leur job : ni transfert, ni place en plus. Le conteneur du job ne voi
 - Un fichier produit par une brique est gardé de la même façon après son envoi ; vignettes, proxys et pivots partagent
   aussi ces copies.
 - Lecture seule (0444). Les briques qui peuvent modifier leur copie (Script) ne passent pas par ici.
+- Mesures de sonie (EBU R 128) gardées en mémoire avec la même clé : relevées une fois, pendant le proxy ou par la première
+  brique qui en a besoin, puis reprises par les suivantes. Perdues au redémarrage : elles sont alors refaites.
 - Bornée : taille totale, espace libre gardé, fichiers inutilisés supprimés ; tout est effacé au démarrage.
 """
 import hashlib
@@ -25,6 +27,14 @@ DIRNAME = ".sources"
 IDLE_SECONDS = 900
 MIN_BYTES = 1024 ** 2                    # plus petit : le transfert ne coûte rien
 MIN_FREE_BYTES = 10 * 1024 ** 3
+MAX_MEASURES = 5000
+
+
+def loudness_name(info: dict, name: str) -> str:
+    """Nom de la mesure dans la mémoire. Première piste stéréo à 48 kHz : la mesure de cette piste et celle du mixage
+    principal sont le même calcul (« stereo »). Sinon elles diffèrent et gardent chacune leur nom."""
+    first = next((s for s in info.get("streams") or [] if s.get("codec_type") == "audio"), {})
+    return "stereo" if str(first.get("channels")) == "2" and str(first.get("sample_rate")) == "48000" else name
 
 
 class SourceCache:
@@ -34,6 +44,7 @@ class SourceCache:
         self.max_bytes, self.idle_seconds, self.min_bytes, self.min_free = max_bytes, idle_seconds, min_bytes, min_free_bytes
         self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
         self._lock = threading.Lock()
+        self._measures: dict[tuple, dict] = {}   # (fichier, version, mesure) → sonie ; la plus ancienne sort la première
         self._keys: dict[str, list] = {}         # fichier → [verrou, demandeurs] : un seul transfert à la fois par source
         shutil.rmtree(self.root, ignore_errors=True)
         os.makedirs(self.root, mode=0o700, exist_ok=True)
@@ -80,6 +91,19 @@ class SourceCache:
                 entry[1] -= 1
                 if not entry[1]:
                     self._keys.pop(path, None)
+
+    def measure(self, key: str, version: str, name: str) -> dict | None:
+        with self._lock:
+            found = self._measures.get((key, version, name))
+            return dict(found) if found else None
+
+    def remember(self, key: str, version: str, name: str, r128: dict) -> None:
+        if not version or r128.get("integrated") is None:        # version inconnue ou mesure incomplète : à refaire
+            return
+        with self._lock:
+            self._measures[(key, version, name)] = dict(r128)
+            while len(self._measures) > MAX_MEASURES:
+                self._measures.pop(next(iter(self._measures)))
 
     def keep(self, key: str, version: str, size: int, src: str) -> bool:
         """Garde un fichier qui vient d'être produit et envoyé au stockage : la brique suivante le reprend sans transfert.

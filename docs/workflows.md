@@ -252,7 +252,7 @@ et H.265 utilisent la carte NVIDIA si elle est disponible ; AV1 est toujours fai
 
 **Agrandir et réduire** gardent les proportions et ne font jamais l'inverse : une source déjà à la bonne taille est seulement réencodée.
 
-**Correction de sonie** : gain linéaire si les crêtes le permettent, sinon gain et limiteur, puis nouvelle mesure. L'image est recopiée.
+**Correction de sonie** : la mesure de départ est reprise du proxy si elle existe ([détail](media-processing.md#mesure-de-sonie-partagée)). Gain linéaire si les crêtes le permettent, sinon gain et limiteur, puis nouvelle mesure. L'image est recopiée.
 
 **Pistes audio** : une ligne par piste de sortie, 32 au plus. Les canaux sont numérotés à partir de 1, toutes les pistes à la suite.
 
