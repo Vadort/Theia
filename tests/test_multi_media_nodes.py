@@ -83,6 +83,29 @@ def test_single_ffmpeg_node_unchanged(monkeypatch):
     assert (pool.limit, pool.node, threads) == (3, None, 3)     # Compose et Swarm à un nœud FFmpeg : comme avant
 
 
+def test_new_places_wait_for_the_restarted_launcher(monkeypatch):
+    """Places changées : le transcoder démarré avant le nouveau lanceur l'attend, au lieu de garder les anciennes."""
+    import itertools
+
+    from mam.transcoder.nvenc import NvencStatus
+    monkeypatch.delenv("MAM_NODE", raising=False)
+    answers = [4, 4, 6]
+    base = {"effective_limit": 4, "configured": 4, "container_cpus": 1, "host_cpus": 4}
+    monkeypatch.setattr(_Runner, "capacity", lambda self: {**base, "gpu_limit": answers[0], "gpu_configured": answers.pop(0)})
+    monkeypatch.setattr(_Runner, "nvenc_status", lambda self: NvencStatus(True, "ok", 0))
+    waits = []
+    monkeypatch.setattr(tw.time, "sleep", waits.append)
+    _, pool, threads = _docker_mode(monkeypatch, FFMPEG_MAX_CONTAINERS="4", FFMPEG_MAX_GPU_CONTAINERS="6")
+    assert (pool.limit, threads, [w for w in waits if w == 5]) == (10, 10, [5, 5])
+    # Lanceur jamais mis à jour : ses places sont utilisées, sans attendre plus de 3 min.
+    clock = itertools.count(0, 100)
+    monkeypatch.setattr(tw.time, "monotonic", lambda: next(clock))
+    answers[:] = [4] * 5
+    _, pool, _ = _docker_mode(monkeypatch, FFMPEG_MAX_CONTAINERS="4", FFMPEG_MAX_GPU_CONTAINERS="6")
+    assert pool.limit == 8
+    assert not tw.outdated_capacity({"configured": 3, "gpu_configured": 0}, {}) and not tw.outdated_capacity({"gpu_limit": 0}, {"FFMPEG_MAX_CONTAINERS": "4"})
+
+
 def test_live_proxies_disabled_by_setting(monkeypatch):
     from mam import config
     monkeypatch.setenv("TRANSCODER_LIVE", "0")

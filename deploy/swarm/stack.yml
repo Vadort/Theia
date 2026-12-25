@@ -367,6 +367,8 @@ services:
       <<: *app-env
       FFMPEG_RUNNER: docker
       LAUNCHER_URL: unix:///run/mam-launcher/launcher.sock
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}              # comme le lanceur : attend qu'il ait pris les nouvelles places
+      FFMPEG_MAX_GPU_CONTAINERS: ${FFMPEG_MAX_GPU_CONTAINERS:-0}
       MAM_NODE: "{{.Node.Hostname}}"                                  # limite de conteneurs FFmpeg par nœud
       TRANSCODER_LIVE: "1"
       DB_BACKUP_LOCAL: "0"                                            # copie locale de la base : service db-backup

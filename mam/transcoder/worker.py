@@ -1302,6 +1302,15 @@ def _docker_mode(s, queue, profile):
                          extra={"event": "launcher_old_version"})
                 time.sleep(10)
                 continue
+            # Réglage changé : l'ancien lanceur peut répondre encore quelques secondes avec les anciennes places.
+            if outdated_capacity(capacity):
+                if time.monotonic() < old_launcher_until:
+                    log.info("lanceur FFmpeg pas encore redémarré avec les nouvelles places : nouvel essai dans 5 s",
+                             extra={"event": "launcher_old_settings"})
+                    time.sleep(5)
+                    continue
+                log.warning("le lanceur FFmpeg n'applique pas les places demandées (FFMPEG_MAX_CONTAINERS, FFMPEG_MAX_GPU_CONTAINERS) : les siennes sont utilisées",
+                            extra={"event": "launcher_settings_mismatch", "action": "redémarrer ffmpeg-launcher, puis transcoder"})
             break
         except Exception as exc:
             log.warning("lanceur de conteneurs FFmpeg injoignable : aucun transcodage possible, nouvel essai dans 5 s (%s)", exc, extra={"event": "launcher_unreachable", "action": "vérifier le service ffmpeg-launcher"})
@@ -1334,6 +1343,15 @@ def _docker_mode(s, queue, profile):
         return transcoder, SlotPool(queue.r, cluster, live_limit=live_max, node=s.mam_node,
                                     node_limit=limit), min(limit, cluster)
     return transcoder, SlotPool(queue.r, limit, live_limit=live_max), limit
+
+
+def outdated_capacity(capacity: dict, env=os.environ) -> bool:
+    """Le lanceur annonce-t-il d'autres places que celles de la configuration ? Variable absente ou illisible : non."""
+    for name, key in (("FFMPEG_MAX_CONTAINERS", "configured"), ("FFMPEG_MAX_GPU_CONTAINERS", "gpu_configured")):
+        wanted = (env.get(name) or "").strip()
+        if wanted.isdigit() and capacity.get(key) is not None and int(wanted) != int(capacity[key]):
+            return True
+    return False
 
 
 def gpu_slots(capacity: dict, nvenc_status=None) -> int:
