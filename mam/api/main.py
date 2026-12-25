@@ -22,6 +22,7 @@ from mam.api.deps import get_db
 from mam.api.uploads import BODY_MAX
 from mam.api.openapi import DESCRIPTION, SWAGGER_DIR, TAGS, setup_openapi, swagger_page
 from mam.config import get_settings
+from mam.api.encode_profile_routes import router as encode_profile_router
 from mam.api.folder_routes import router as folder_router
 from mam.api.ingest_routes import router as ingest_router
 from mam.api.ingest_schedule_routes import router as ingest_schedule_router
@@ -44,6 +45,7 @@ from mam.api.saved_search_routes import router as saved_search_router
 from mam.api.subclip_routes import router as subclip_router
 from mam.api.annotation_routes import router as annotation_router
 from mam.api.link_routes import router as link_router
+from mam.api.logo_routes import router as logo_router
 from mam.api.token_routes import router as token_router
 from mam.api.version_routes import router as version_router
 from mam import metrics, tracing
@@ -89,6 +91,8 @@ app.include_router(subclip_router)
 app.include_router(annotation_router)
 app.include_router(link_router)
 app.include_router(settings_router)
+app.include_router(logo_router)
+app.include_router(encode_profile_router)
 app.include_router(backup_router)
 app.include_router(metadata_field_router)
 app.include_router(group_router)

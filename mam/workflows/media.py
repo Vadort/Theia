@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func, or_, select, update
 
+from mam.encode_profiles import is_own
 from mam import outage
 
 log = logging.getLogger("mam.workflows.media")
@@ -276,7 +277,8 @@ def clean_transcode(params: dict) -> dict:
         e["channels"] = f"{CHANNELS[o['channels']]} impossible en {AUDIO_CODECS[ac]}"
     if o["sample_rate"] not in RATES_BY_CODEC.get(ac, list(SAMPLE_RATES)):
         e["sample_rate"] = f"{SAMPLE_RATES[o['sample_rate']]} impossible en {AUDIO_CODECS[ac]}"
-    o["profile"] = str(params.get("profile") or "custom") if str(params.get("profile") or "custom") in PROFILES else "custom"
+    prof = str(params.get("profile") or "custom")
+    o["profile"] = prof if prof in PROFILES or is_own(prof) else "custom"
     if vc == "xdcam" and (o["resolution"] not in ("keep", "1080") or o["fps"] not in ("keep", "25")):
         e["resolution"] = "XDCAM HD422 : 1920 × 1080, 25 images/s (entrelacé)"
     if e:

@@ -151,6 +151,7 @@ class OptionsOut(BaseModel):
     delivery_targets: list[dict] = Field(default_factory=list, description="destinations distantes (sans secret) pour "
                                                                            "« Livrer » et « Archiver »")
     constants: list[dict] = Field(default_factory=list, description="variables globales {const.<nom>} (Paramètres → Variables)")
+    logos: list[dict] = Field(default_factory=list, description="logos de la brique « Incrustation » (Paramètres → Logos)")
     notify_channels: list[dict] = Field(default_factory=list, description="canaux de notification (sans secret)")
     watch_storages: list[dict] = Field(default_factory=list, description="stockages surveillables (« Attendre un événement »)")
     workflows: list[dict] = Field(default_factory=list, description="workflows appelables (« Sous-workflow », « Pour chaque »)")
@@ -370,9 +371,10 @@ def _validated(db: Session, principal: Principal, graph: GraphIn, workflow_id: u
 # --- Catalogue ------------------------------------------------------------------------------------------------------
 
 @router.get("/workflows/bricks")
-def list_bricks(principal: Annotated[Principal, Depends(VIEW)]) -> dict:
+def list_bricks(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> dict:
     """Catalogue des briques : déclencheurs et actions, leurs sorties et leurs paramètres (canevas de l'interface)."""
-    return {"bricks": bricks.catalog(), "categories": bricks.CATEGORIES, "max_nodes": bricks.MAX_NODES,
+    from mam.encode_profiles import add_to_catalog
+    return {"bricks": add_to_catalog(db, bricks.catalog()), "categories": bricks.CATEGORIES, "max_nodes": bricks.MAX_NODES,
             "template_vars": bricks.TEMPLATE_VARS}
 
 
@@ -388,6 +390,7 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
     from mam.workflows.media_bricks import copy_storages, deposit_targets
     from mam.workflows.events import watch_storages
     from mam.workflows.notify import get_channels
+    from mam.logos import get_logos
     from mam.workflows.constants import get_constants
     from mam.workflows.transfer import get_targets
     return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)],
@@ -403,6 +406,7 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
                                         for t in get_targets(db)],
                       constants=[{"name": c["name"], "value": c.get("value") or "", "description": c.get("description")}
                                  for c in get_constants(db)],
+                      logos=[{"id": x["id"], "name": x["name"]} for x in get_logos(db)],
                       watch_storages=[{"id": str(s.id), "name": s.name} for s in watch_storages(db, principal)],
                       notify_channels=[{"id": c["id"], "name": c["name"], "kind": c["kind"]} for c in get_channels(db)],
                       workflows=[{"id": str(w.id), "name": w.name,

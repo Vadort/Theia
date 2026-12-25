@@ -92,7 +92,7 @@ class Postpone(Exception):
 @dataclass(frozen=True)
 class Param:
     key: str
-    type: str            # folder | bool | choice | fields | field | storage | deposit_storage | api_endpoint | saved_search | naming | text | template | code | number
+    type: str            # folder | bool | choice | fields | field | storage | deposit_storage | api_endpoint | saved_search | naming | logo | text | template | code | number
     label: str
     required: bool = False
     help: str | None = None
@@ -1513,6 +1513,8 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
         return {"nodes": [], "edges": []}, {"graph": "graphe invalide"}
     if len(raw_nodes) > MAX_NODES:
         errors["graph"] = f"{MAX_NODES} briques au plus"
+    from mam.encode_profiles import UNKNOWN, VALUES, expand, is_own, known
+    profiles = known(db)
     nodes, ids = [], set()
     for i, node in enumerate(raw_nodes[:MAX_NODES]):
         node = node if isinstance(node, dict) else {}
@@ -1526,7 +1528,12 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
             continue
         validator = TRIGGERS[key][1] if key in TRIGGERS else ACTIONS[key][1]
         try:
-            params = validator(db, principal, node.get("params") or {})
+            raw = node.get("params") or {}
+            if is_own(raw.get("output")) and raw["output"] not in profiles:
+                raise BrickInvalid({"output": UNKNOWN})
+            params = validator(db, principal, expand({k: v for k, v in raw.items() if k != VALUES}, profiles))
+            if is_own(params.get("profile")) and params["profile"] not in profiles:      # importé d'ailleurs : réglages gardés
+                params["profile"] = "custom"
         except BrickInvalid as exc:
             errors.update({f"nodes.{i}.{k}": v for k, v in exc.errors.items()})
             params = node.get("params") or {}

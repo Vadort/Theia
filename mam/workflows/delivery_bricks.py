@@ -139,7 +139,7 @@ def _validate_subtitles(db: Session, principal: Principal, params: dict) -> dict
            "format": _choice(params, "format", "vtt", dops.SUB_FORMATS, e),
            "container": _choice(params, "container", "same", dops.SUB_EMBED_CONTAINERS, e),
            "language": _choice(params, "language", "fra", dops.SUB_LANGUAGES, e),
-           "output": _choice(params, "output", "h264_web", media_ops.OUTPUT_PROFILES, e),
+           "output": media_ops._profile_opts(params, e)["profile"],
            "text_size": _num(params, "text_size", 5, 2, 12, e), "position": _choice(params, "position", "bottom", dops.SUB_POSITIONS, e),
            "margin": _num(params, "margin", 5, 0, 30, e), "box": bool(params.get("box", True)),
            "filename": str(params.get("filename") or "")[:200]}
@@ -181,7 +181,10 @@ def _run_subtitles(ctx: StepContext) -> dict:
             src = media_source(ctx, o.get("source", "original"))
             params.update(source_key=src["key"], source_ext=src.get("ext"))
         if o["mode"] == "burn":
-            enc = media.clean_transcode({**media.PROFILES[o["output"]][1], "profile": o["output"]})
+            errors: dict = {}
+            enc = media_ops._profile_opts(o, errors)
+            if errors:
+                raise BrickError("format de sortie : " + " ; ".join(errors.values()))
             params["enc"] = enc
             ext = media.CONTAINERS[enc["container"]][1]
         else:

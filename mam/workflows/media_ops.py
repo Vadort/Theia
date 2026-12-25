@@ -18,6 +18,8 @@ import math
 import os
 import re
 
+from mam.encode_profiles import VALUES, is_own, usable_as_output
+from mam.logos import FROM_ASSET
 from mam.workflows import media
 from mam.workflows.media import (CONTAINERS, FPS_EXPR, PROFILES, OptionError, _audio_args, _choice, _float, _int,
                                  _video_args, clean_transcode)
@@ -107,9 +109,12 @@ def frames_to_tc(frames: int, fps: float) -> str:
 
 
 def _profile_opts(params: dict, e: dict, key: str = "output", default: str = "h264_web") -> dict:
-    prof = _choice(params, key, default, OUTPUT_PROFILES, e)
+    own = params.get(VALUES) if is_own(params.get(key)) else None              # profil de Paramètres → Profils d'encodage
+    prof = params[key] if own else _choice(params, key, default, OUTPUT_PROFILES, e)
     try:
-        return clean_transcode({**PROFILES[prof][1], "profile": prof})
+        if own and not usable_as_output(own):
+            raise OptionError({key: "ce profil ne peut pas servir de format de sortie (image non réencodée ou son copié)"})
+        return clean_transcode({**(own or PROFILES[prof][1]), "profile": prof})
     except OptionError as exc:
         e.update(exc.errors)
         return clean_transcode(PROFILES[default][1])
@@ -184,6 +189,7 @@ def clean_op(op: str, params: dict) -> dict:
     elif op == "overlay":
         o["logo"] = bool(params.get("logo"))
         o["logo_asset"] = str(params.get("logo_asset") or "").strip()[:64]
+        o["logo_id"] = str(params.get("logo_id") or "").strip()[:32] or (FROM_ASSET if o["logo_asset"] else "")   # avant « Logos » : ID seul
         o["logo_position"] = _choice(params, "logo_position", "tr", POSITIONS, e)
         o["logo_width"] = _int(params, "logo_width", 12, 2, 100, e)
         o["logo_opacity"] = _int(params, "logo_opacity", 80, 5, 100, e)
@@ -197,7 +203,9 @@ def clean_op(op: str, params: dict) -> dict:
         o["box"] = bool(params.get("box", True))
         if o["bitc_start"] and not TC_RE.match(o["bitc_start"]):
             e["bitc_start"] = "timecode attendu HH:MM:SS:II (vide : celui de la source)"
-        if o["logo"] and not o["logo_asset"]:
+        if o["logo"] and not o["logo_id"]:
+            e["logo_id"] = "choisissez un logo (Paramètres → Logos)"
+        if o["logo"] and o["logo_id"] == FROM_ASSET and not o["logo_asset"]:
             e["logo_asset"] = "indiquez l'ID du média image du logo (ex. A1B2C3)"
         if not (o["logo"] or o["text"].strip() or o["bitc"]):
             e["text"] = "choisissez au moins un logo, un texte ou le timecode incrusté"

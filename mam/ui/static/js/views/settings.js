@@ -8,7 +8,9 @@ import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
 import { dbBackupCard } from '../backup-admin.js';
+import { encodeProfilesCard } from '../encode-profiles-admin.js';
 import { fixityCard } from '../fixity-admin.js';
+import { logosCard } from '../logos-admin.js';
 import { loopsCard } from '../loops-admin.js';
 import { constantsCard } from '../constants-admin.js';
 import { deliveryTargetsCard } from '../delivery-admin.js';
@@ -34,9 +36,12 @@ export const SECTIONS = [
     { title: 'Contrôle PAD (Send to)', words: 'ebu r103 qc gpu', build: padQcCard },
     { title: 'Intégrité des médias', words: 'empreinte checksum fichiers abimes corruption', admin: true, build: fixityCard }] },
   { id: 'workflows', label: 'Workflows', icon: 'flow', help: 'Réglages communs à tous les workflows.', cards: [
+    { title: 'Profils d’encodage', words: 'profil personnalise reglages transcodage transcoder incrustation codec debit preset profile encoding', build: encodeProfilesCard },
     { title: 'Conventions de nommage', words: 'nom fichier file name', build: namingCard },
     { title: 'Variables', words: 'constantes constants', build: constantsCard },
     { title: 'Boucles de workflows', words: 'anti-boucle loop', build: loopsCard }] },
+  { id: 'logos', label: 'Logos', icon: 'image', help: 'Images à incruster dans les vidéos, à choisir dans la brique « Incrustation » des workflows.', cards: [
+    { title: 'Logos', words: 'image incrustation incruster filigrane png habillage watermark overlay', build: logosCard }] },
   { id: 'exchanges', label: 'Échanges', icon: 'send', help: 'Serveurs et logiciels avec lesquels Theia échange des fichiers ou des données.', cards: [
     { title: 'Destinations', words: 'sftp ftp s3 tams livraison archive serveur delivery server', build: deliveryTargetsCard },
     { title: 'Hôtes d’API', words: 'appel http', build: apiEndpointsCard },

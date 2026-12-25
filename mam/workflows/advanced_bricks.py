@@ -9,6 +9,7 @@ import uuid
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from mam import logos
 from mam.auth import Principal
 from mam.models import Asset, Folder
 from mam.permissions import Right, effective_rights
@@ -93,8 +94,13 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         if src:
             params.update(source_key=src["key"], source_ext=src.get("ext"))
         if op == "overlay" and o["logo"]:
-            logo = find_asset(ctx, render_template(o["logo_asset"], ctx))
-            params.update(logo_key=logo.storage_key, logo_ext=os.path.splitext(logo.filename or "")[1].lstrip(".") or "png")
+            if o["logo_id"] == logos.FROM_ASSET:
+                logo = find_asset(ctx, render_template(o["logo_asset"], ctx))
+                params.update(logo_key=logo.storage_key, logo_ext=os.path.splitext(logo.filename or "")[1].lstrip(".") or "png")
+            elif item := logos.get_logo(ctx.db, o["logo_id"]):
+                params.update(logo_key=item["key"], logo_ext=item["ext"])
+            else:
+                raise BrickError("logo introuvable : choisissez-en un autre dans la brique (Paramètres → Logos)")
         if src and src.get("before"):
             params["before"] = src["before"]
         params["source_label"] = (src or {}).get("label")
@@ -171,7 +177,8 @@ OP_PARAMS = {
                 OUTPUT_PARAM, FILENAME_PARAM),
     "overlay": (SOURCE_PARAM,
                 Param("logo", "bool", "Logo", default=False),
-                Param("logo_asset", "template", "Média image du logo (ID court)", when=_w("logo", True),
+                Param("logo_id", "logo", "Image du logo", when=_w("logo", True)),
+                Param("logo_asset", "template", "Média image du logo (ID court)", when=_w("logo_id", logos.FROM_ASSET),
                       help="PNG avec transparence de préférence ; ID visible sur sa fiche."),
                 Param("logo_position", "choice", "Position du logo", default="tr", choices=media_ops.POSITIONS, when=_w("logo", True)),
                 Param("logo_width", "number", "Largeur du logo (% de l'image)", default=12, min=2, max=100, when=_w("logo", True)),
@@ -220,8 +227,15 @@ OP_PARAMS = {
 OP_TEMPLATES = {"timecode": ("timecode",), "overlay": ("text", "logo_asset"), "slate": ("lines",)}
 
 
+def _validate_op(db: Session, op: str, params: dict) -> dict:
+    out = _clean(op, params, OP_TEMPLATES.get(op, ()))
+    if op == "overlay" and out["logo"] and out["logo_id"] != logos.FROM_ASSET and logos.get_logo(db, out["logo_id"]) is None:
+        raise BrickInvalid({"logo_id": "logo introuvable : choisissez-en un autre (Paramètres → Logos)"})
+    return out
+
+
 def _op_brick(op: str):
-    return (lambda db, principal, params: _clean(op, params, OP_TEMPLATES.get(op, ())),
+    return (lambda db, principal, params: _validate_op(db, op, params),
             lambda ctx: _run_op(ctx, op))
 
 

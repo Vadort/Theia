@@ -249,7 +249,8 @@ média est remplacé par le résultat ; un média existant n'est jamais modifié
 | **Correction de sonie** | EBU R 128 (−23 LUFS), PAD, ATSC A/85, web ou cible libre ; sorties « dans la tolérance » / « hors tolérance » |
 | **Timecode** | impose, décale ou reprend le timecode, sans réencoder ; `HH:MM:SS;II` : drop frame |
 
-**Transcoder.** Choisir un **profil** remplit tous les réglages ; en modifier un le passe en « Personnalisé ». L'éditeur ne propose que ce qui va ensemble. H.264
+**Transcoder.** Choisir un **profil** remplit tous les réglages ; en modifier un le passe en « Personnalisé ». Vos propres profils se créent dans **Paramètres → Workflows → Profils d'encodage** : ils
+s'ajoutent à cette liste et au « Format de sortie » des briques Incrustation, Conversion, Slate et Sous-titres. En modifier un s'applique aux jobs lancés ensuite, sans toucher aux workflows. L'éditeur ne propose que ce qui va ensemble. H.264
 et H.265 utilisent la carte NVIDIA si elle est disponible ; AV1 est toujours fait par le processeur, donc plus lent.
 
 **Cadence** : images dupliquées ou supprimées (par défaut), fondu, ou interpolation de mouvement, plus lente.
@@ -274,7 +275,7 @@ Pour passer la VO (canaux 3 et 4) devant la VF : `3+4` sur la première ligne, `
 
 | Brique | Ce qu'elle fait |
 |---|---|
-| **Incrustation** | logo, texte avec variables, timecode |
+| **Incrustation** | logo choisi dans **Paramètres → Logos** (PNG ou JPEG), texte avec variables, timecode |
 | **Slate et mire** | mire (30 s) et son 1 000 Hz, carton (10 s), noir (2 s) ; seuls ou collés devant le média |
 | **Transcription** | parole en texte, SRT et WebVTT ; **carte NVIDIA obligatoire** |
 | **Sous-titres** | incruster, intégrer comme piste, ou convertir (SRT, WebVTT, TTML, ASS) |

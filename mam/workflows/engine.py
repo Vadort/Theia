@@ -117,6 +117,7 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
                started_by: uuid.UUID | None = None, clip: dict | None = None) -> WorkflowRun:
     """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant. `clip` :
     exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
+    from mam.encode_profiles import expand_graph
     from mam.projects import not_sendable
     from mam.subclips import clip_of
     if reason := not_sendable(asset):
@@ -125,7 +126,7 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
     if own is not None:                                  # média enfant : toujours limité à son segment
         clip = {"id": str(own.id), "title": asset.title, "tc_in": own.tc_in, "tc_out": own.tc_out}
     clip = clip or {}
-    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=workflow.graph,
+    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=expand_graph(db, workflow.graph),
                       asset_id=asset.id if asset else None,
                       folder_id=(asset.folder_id or NO_FOLDER) if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
                       started_by=started_by, status="pending", current_step=0,

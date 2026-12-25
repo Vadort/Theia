@@ -87,6 +87,11 @@ export function mediaUrl(assetId, kind, token, base = '') {
   return `${base}/assets/${encodeURIComponent(assetId)}/${kind}?access=${encodeURIComponent(token)}`;
 }
 
+/** Image d'un logo (Paramètres → Logos) ; `version` change quand elle est remplacée. */
+export function logoUrl(id, token, version = '') {
+  return `/settings/logos/${encodeURIComponent(id)}/image?access=${encodeURIComponent(token)}&v=${encodeURIComponent(version)}`;
+}
+
 export function createApi({ base = '', storage = null, fetchImpl = globalThis.fetch.bind(globalThis),
                             onUnauthorized = () => {} } = {}) {
   let memoryToken = null;
@@ -145,11 +150,11 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
   }
 
   /** Envoi de fichier avec progression (XMLHttpRequest : seule API navigateur qui la fournit). */
-  function upload(form, { onProgress = () => {}, XHR = globalThis.XMLHttpRequest, path = '/assets' } = {}) {
+  function upload(form, { onProgress = () => {}, XHR = globalThis.XMLHttpRequest, path = '/assets', method = 'POST' } = {}) {
     const xhr = new XHR();
     const token = getToken();
     const promise = new Promise((resolve, reject) => {
-      xhr.open('POST', `${base}${path}`);
+      xhr.open(method, `${base}${path}`);
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
@@ -272,6 +277,14 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteSavedSearch: (id) => request('DELETE', `/saved-searches/${id}`),
     namingConventions: (signal) => request('GET', '/settings/naming', { signal }),
     saveNamingConventions: (items) => request('PUT', '/settings/naming', { json: { items } }),
+    encodeProfiles: (signal) => request('GET', '/settings/encode-profiles', { signal }),
+    saveEncodeProfile: (id, body) => request(id ? 'PUT' : 'POST', `/settings/encode-profiles${id ? `/${encodeURIComponent(id)}` : ''}`, { json: body }),
+    deleteEncodeProfile: (id) => request('DELETE', `/settings/encode-profiles/${encodeURIComponent(id)}`),
+    logos: (signal) => request('GET', '/settings/logos', { signal }),
+    addLogo: (form, opts = {}) => upload(form, { ...opts, path: '/settings/logos' }),
+    replaceLogo: (id, form, opts = {}) => upload(form, { ...opts, method: 'PUT', path: `/settings/logos/${encodeURIComponent(id)}/image` }),
+    renameLogo: (id, name) => request('PATCH', `/settings/logos/${encodeURIComponent(id)}`, { json: { name } }),
+    deleteLogo: (id) => request('DELETE', `/settings/logos/${encodeURIComponent(id)}`),
     apiEndpoints: (signal) => request('GET', '/settings/api-endpoints', { signal }),
     notifyChannels: (signal) => request('GET', '/settings/notify-channels', { signal }),
     workflowLoops: (signal) => request('GET', '/settings/workflow-loops', { signal }),

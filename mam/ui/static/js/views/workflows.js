@@ -8,7 +8,10 @@ import { choosingPriority, priorityControl, priorityLabel } from '../priority.js
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
 import { formatDate, formatElapsed, formatRelative, parseApiDate, progressLabel, shortDuration } from '../format.js';
+import { paramChoices, paramVisible, setParam } from '../brick-params.js';
 import { translate } from '../i18n.js';
+import { logoUrl } from '../api.js';
+import { mediaToken } from '../store.js';
 import { icon } from '../icons.js';
 import { canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { startPolling } from '../polling.js';
@@ -52,7 +55,7 @@ export function moveWorkflow(list, id, target, after = false) {
 }
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [], deliveryTargets = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], logos = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [], deliveryTargets = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -174,7 +177,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     case 'media.timecode': return p.mode === 'shift' ? `décale de ${p.negative ? '−' : '+'}${p.shift || '00:00:00:00'}` : p.mode === 'set' || !p.mode ? `TC ${p.timecode || '10:00:00:00'}` : choice('mode', p.mode);
     case 'media.convert': return [p.fps && p.fps !== 'keep' ? `${choice('fps', p.fps)}` : '', p.color && p.color !== 'none' ? choice('color', p.color) : ''].filter(Boolean).join(' · ') || 'rien à convertir';
     case 'media.upscale': case 'media.downscale': return `${choice('size', p.size)} · ${choice('output', p.output)}`;
-    case 'media.overlay': return [p.logo ? 'logo' : '', p.text ? `« ${String(p.text).slice(0, 40)} »` : '', p.bitc ? 'BITC' : ''].filter(Boolean).join(' + ') || 'rien à incruster';
+    case 'media.overlay': return [p.logo ? logos.find((x) => x.id === p.logo_id)?.name || 'logo' : '', p.text ? `« ${String(p.text).slice(0, 40)} »` : '', p.bitc ? 'BITC' : ''].filter(Boolean).join(' + ') || 'rien à incruster';
     case 'media.slate': return `${choice('mode', p.mode || 'alone')} · ${choice('size', p.size || '1080')}`;
     case 'media.detect': return [['max_black', 'noirs'], ['max_freeze', 'figés'], ['max_silence', 'silences']]
       .filter(([k]) => Number(p[k] ?? 2) > 0).map(([k, l]) => `${l} > ${p[k] ?? 2} s`).join(', ') || 'rien à détecter';
@@ -293,52 +296,7 @@ export function qcReport(report) {
     `${c.label} : ${value(c.value)}`, h('span', { class: 'muted' }, ` (attendu : ${c.expected})`))));
 }
 
-/** Paramètre affiché seulement si un autre a l'une des valeurs prévues (`when` : [clé, [valeurs]]). */
-export function paramVisible(param, params) {
-  if (!param.when) return true;
-  const [key, values] = param.when;
-  return values.map(String).includes(String(params?.[key]));
-}
-
-/** Choix proposés selon un autre paramètre (`choices_when` : [clé, {valeur: [choix]}]) ; tous si non prévu. */
-export function paramChoices(param, params) {
-  const all = Object.entries(param.choices || {});
-  if (!param.choices_when) return all;
-  const [key, map] = param.choices_when;
-  const allowed = map[String(params?.[key] ?? '')];
-  if (!allowed) return all;
-  const labels = Object.fromEntries(all);
-  return allowed.filter((k) => k in labels).map((k) => [k, labels[k]]);          // ordre prévu (PCM 24 bits d'abord…)
-}
-
-/**
- * Change un paramètre et garde l'ensemble cohérent : un profil applique ses valeurs (les autres reprennent leur valeur
- * par défaut), modifier un autre réglage repasse le profil en « Personnalisé », et un choix devenu impossible
- * (codec absent du conteneur…) prend le premier choix permis. Renvoie les paramètres modifiés.
- */
-export function setParam(brick, params, key, value) {
-  const defs = brick?.params || [];
-  const next = { ...params, [key]: value };
-  const profile = defs.find((p) => p.presets);
-  if (profile && key === profile.key) {
-    const preset = profile.presets[value];
-    if (preset && value !== 'custom') {
-      for (const p of defs) if (p.key !== profile.key && p.key !== 'source' && p.default !== undefined && p.type !== 'deposit_storage') next[p.key] = p.default;
-      Object.assign(next, preset.values);
-    }
-  } else if (profile && defs.some((p) => p.key === key && p.key !== 'source') && next[profile.key] !== 'custom') {
-    const preset = profile.presets[next[profile.key]];
-    if (!preset || preset.values[key] !== value) next[profile.key] = 'custom';
-  }
-  for (let pass = 0; pass < 3; pass += 1) {                 // conteneur → codec → canaux… : dépendances en chaîne
-    for (const p of defs) {
-      if (!p.choices_when) continue;
-      const allowed = paramChoices(p, next).map(([k]) => k);
-      if (allowed.length && !allowed.includes(String(next[p.key] ?? p.default))) next[p.key] = allowed[0];
-    }
-  }
-  return next;
-}
+export { paramChoices, paramVisible, setParam };
 
 export async function render({ api, state, params, main, signal }) {
   const manage = hasCap(state.me, 'workflows.manage');
@@ -369,7 +327,7 @@ export async function render({ api, state, params, main, signal }) {
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
   const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], copyStorages: options.copy_storages || [], apiEndpoints: options.api_endpoints || [],
-    notifyChannels: options.notify_channels || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [], deliveryTargets: options.delivery_targets || [] };
+    notifyChannels: options.notify_channels || [], logos: options.logos || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [], deliveryTargets: options.delivery_targets || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -664,6 +622,26 @@ export async function render({ api, state, params, main, signal }) {
           oninput: () => onChange(area.value) }, value ?? param.default ?? '');
         return area;
       }
+      case 'logo': {
+        const list = options.logos || [];
+        const view = h('span', { class: 'wf-logo', 'aria-hidden': 'true', hidden: true });
+        const show = async (logoId) => {
+          view.hidden = true;
+          if (!list.some((x) => x.id === logoId)) return;
+          try {
+            const img = h('img', { src: logoUrl(logoId, await mediaToken(api), Date.now()), alt: '' });
+            img.addEventListener('load', () => { if (sel.value === logoId) { replace(view, img); view.hidden = false; } });
+          } catch { /* sans aperçu : le nom suffit */ }
+        };
+        const current = value || (allParams.logo_asset ? 'asset' : '');
+        if (current !== (value || '')) queueMicrotask(() => onChange(current));     // brique d'avant « Logos » : ID du média seul
+        const sel = h('select', { id, onchange: () => { show(sel.value); onChange(sel.value || null); } },
+          h('option', { value: '' }, list.length ? '— Choisir un logo —' : 'Aucun logo (Paramètres → Logos)'),
+          list.map((x) => h('option', { value: x.id, selected: x.id === current }, x.name)),
+          h('option', { value: 'asset', selected: current === 'asset' }, 'Un média de Theia, par son ID'));
+        show(current);
+        return h('div', { class: 'wf-logo-field' }, sel, view);
+      }
       case 'naming': {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, options.naming.length ? '— Choisir une convention —' : 'Aucune convention (Paramètres → Conventions de nommage)'),
@@ -795,6 +773,9 @@ export async function render({ api, state, params, main, signal }) {
     const errs = nodeErrors(n);
     const graph = canvas.graph;
     for (const p of b?.params || []) if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
+    if (String(n.params.profile || '').startsWith('u_')) {       // profil personnel : réglages actuels (il a pu changer depuis)
+      Object.assign(n.params, b?.params.find((p) => p.key === 'profile')?.presets?.[n.params.profile]?.values);
+    }
     const controllers = new Set((b?.params || []).flatMap((p) => [p.when?.[0], p.choices_when?.[0], p.presets ? p.key : null]).filter(Boolean));
     const fieldsFor = (b?.params || []).filter((p) => !(n.brick === 'folder.move' && p.key === 'folder_id' && n.params.source !== 'fixed'))
       .filter((p) => paramVisible(p, n.params)).map((p) => {

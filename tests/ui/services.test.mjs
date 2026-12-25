@@ -1800,3 +1800,20 @@ test('GPU : bouton « Revérifier », attend le résultat de sa demande', async 
   assert.equal(await checkGpu(fake([{ refresh: { id: 'b', done: false } }]), { wait }), null);
   assert.equal(await checkGpu(fake([{ refresh: null }]), { wait }), null);
 });
+
+import { logoName } from '../../mam/ui/static/js/logos-admin.js';
+test('logos : nom proposé d’après le fichier', () => {
+  assert.equal(logoName('Logo_chaine-2.png'), 'Logo chaine 2');
+  assert.equal(logoName('.png'), 'Logo');
+  assert.equal(logoName('x'.repeat(200) + '.jpg').length, 100);
+});
+
+import { profileSummary } from '../../mam/ui/static/js/encode-profiles-admin.js';
+test('profils d’encodage : résumé d’après les réglages visibles', () => {
+  const params = [{ key: 'container', choices: { mp4: 'MP4', mov: 'MOV' } }, { key: 'video_codec', choices: { h264: 'H.264', prores: 'ProRes' } },
+    { key: 'prores_profile', choices: { hq: '422 HQ' }, when: ['video_codec', ['prores']] }, { key: 'crf', when: ['video_codec', ['h264']] },
+    { key: 'video_bitrate', when: ['video_codec', ['h264']] }, { key: 'resolution', choices: { keep: 'Conserver', custom: 'Autre' } }, { key: 'audio_codec', choices: { aac: 'AAC' } }];
+  assert.equal(profileSummary(params, { container: 'mp4', video_codec: 'h264', rate_control: 'bitrate', video_bitrate: 8000, crf: 20, resolution: 'custom', width: 960, height: 540, audio_codec: 'aac' }),
+    'MP4 · H.264 · 8000 kbit/s · 960 × 540 · AAC');
+  assert.equal(profileSummary(params, { container: 'mov', video_codec: 'prores', prores_profile: 'hq', crf: 20, resolution: 'keep', audio_codec: 'aac' }), 'MOV · ProRes · 422 HQ · AAC');
+});
