@@ -91,13 +91,15 @@ def test_asset_header_flags_missing_high_resolution():
     assert "badge badge-error" in m.group(1) and "Haute résolution manquante" in m.group(1)
 
 
-def test_library_shows_red_dot_for_missing_high_resolution():
-    """Liste des médias (vues liste et vignettes) : bille rouge à côté du statut si la haute résolution manque."""
+def test_media_states_are_small_dots():
+    """Médias : une bille par état (vert indexé, bleu subclip, orange archivé, rouge fichier absent), avec nom lisible et légende."""
     code = (STATIC / "js" / "views" / "library.js").read_text()
-    assert code.count("statusBadge(a.status), missingDot(a)") == 2
-    assert re.search(r"function missingDot\(a\) \{\s*if \(!a\.missing_since\) return null;", code)
-    assert "'aria-label': 'Haute résolution manquante'" in code
-    assert ".missing-dot {" in (STATIC / "css" / "app.css").read_text()
+    marks = (STATIC / "js" / "marks.js").read_text()
+    css = (STATIC / "css" / "app.css").read_text()
+    assert code.count("stateDots(a)") == 2 and "dotsLegend()" in code            # liste, vignettes, légende
+    assert "a.missing_since ?" in marks and "role: 'img', 'aria-label': text" in marks
+    assert re.search(r"\.state-dot \{[^}]*flex: none; width: 8px; height: 8px;[^}]*var\(--ok\)", css)
+    assert ".state-dot.is-clip { background: var(--primary); }" in css and ".state-dot.is-missing { background: var(--err); }" in css
 
 
 def test_library_status_badges_are_plain_dots():
@@ -105,7 +107,6 @@ def test_library_status_badges_are_plain_dots():
     css = (STATIC / "css" / "app.css").read_text()
     assert re.search(r"\.library \.badge:is\([^)]*badge-indexed[^)]*\) \{[^}]*padding: 0; background: none;", css)
     assert re.search(r"\.library \.badge:is\([^)]*\)::before \{ flex: none; width: 7px; height: 7px;", css)
-    assert re.search(r"\.missing-dot \{[^}]*flex: none;[^}]*width: 7px; height: 7px;", css)
 
 
 def test_library_failed_badge_stays_red():
@@ -119,7 +120,7 @@ def test_library_tiles_keep_status_aligned():
     css = (STATIC / "css" / "app.css").read_text()
     assert ".grid .tile-meta { margin-top: auto;" in css
     assert re.search(r"\.grid \.tile-meta > span:first-child \{[^}]*white-space: nowrap;", css)
-    assert ".grid .tile-meta > .badge, .grid .tile-meta > .missing-dot { flex: none; }" in css
+    assert ".grid .tile-meta > .state-dots { flex: none; }" in css
 
 
 def test_mxl_change_domain_form_survives_refresh():

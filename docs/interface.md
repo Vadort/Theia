@@ -83,13 +83,13 @@ La page s'actualise toute seule.
 - **Panneau d'aperçu** : lecture du proxy sans quitter la liste. Un double-clic ouvre la fiche.
 - Glisser un média sur un dossier le déplace (droit de modification sur les deux dossiers).
 
-**Mentions affichées sur un média**
+**Billes affichées sur un média** (leur nom apparaît au survol ; un traitement en attente, en cours ou en échec reste écrit)
 
 | Mention | Sens |
 |---|---|
-| **Subclip** | extrait d'un autre média |
-| **Archivé** | l'original est dans une archive |
-| **Restauré** | l'original est revenu de l'archive |
+| Bille verte | média indexé, prêt |
+| Bille bleue | **subclip**, extrait d'un autre média |
+| Bille orange | **archivé** : l'original est dans une archive ; elle disparaît à la restauration |
 | Repère du logiciel | projet de montage Premiere Pro, After Effects ou Resolve |
 | Bille rouge | fichier source absent de son stockage au dernier scan (date dans l'infobulle) |
 

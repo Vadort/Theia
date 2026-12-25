@@ -10,7 +10,7 @@ import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, medi
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
-import { assetMarks, marksOf } from '../marks.js';
+import { assetMarks, dotsLegend, marksOf, stateDots } from '../marks.js';
 import { projectKind, projectLogo } from '../projectlogo.js';
 import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
@@ -310,7 +310,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         token && hasCap(state.me, 'assets.download') ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
       h('dl', { class: 'meta' },
         ...pair('ID', h('span', { class: 'mono asset-code' }, a.code)),
-        ...pair('Statut', statusBadge(a.status)),
+        ...pair('Statut', [statusBadge(a.status), assetMarks(a)]),
         ...pair('Type', mediaTypeLabel(a.mime_type)),
         ...pair('Durée', formatDuration(a.duration_seconds)),
         ...pair('Image', video ? `${video.width || '?'}×${video.height || '?'} · ${video.codec_name || ''}${video.r_frame_rate ? ` · ${String(parseFps(meta)).replace('.', ',')} i/s` : ''}` : null),
@@ -504,7 +504,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('div', { class: 'grid-select' }, h('label', {},
         selectAllCheckbox('Sélectionner tous les médias de la page', selectionState(data.items.map((a) => a.id), checked), (on) => sel.setAll(on)), ' Tout sélectionner (page)')));
     }
-    children.push(view === 'grid' ? gridView(data.items, token, decorate, sel) : listView(data.items, decorate, token, sel));
+    children.push(view === 'grid' ? gridView(data.items, token, decorate, sel) : listView(data.items, decorate, token, sel), dotsLegend());
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -551,17 +551,10 @@ function listView(items, decorate = (el) => el, token = null, sel = null) {
     h('tbody', {}, items.map((a, i) => decorate(h('tr', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` },
       checkCell(sel, a),
       h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
-        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), assetMarks(a), h('div', { class: 'muted mono truncate' }, a.code ? `${a.code} · ${a.filename}` : a.filename)))),
-      h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status), missingDot(a)),
+        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.code ? `${a.code} · ${a.filename}` : a.filename)))),
+      h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, stateDots(a)),
       h('td', { class: 'num' }, formatClock(a.duration_seconds)), h('td', { class: 'num' }, formatBytes(a.size_bytes)),
       h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
-}
-
-/** Bille rouge à côté du statut : fichier source (haute résolution) absent de son stockage au dernier scan. */
-function missingDot(a) {
-  if (!a.missing_since) return null;
-  const text = `Haute résolution manquante (absente du stockage depuis le scan du ${formatDate(a.missing_since)})`;
-  return h('span', { class: 'missing-dot', role: 'img', 'aria-label': 'Haute résolution manquante', title: text });
 }
 
 function gridView(items, token = null, decorate = (el) => el, sel = null) {
@@ -577,8 +570,6 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       replace(thumb, img);
     }
     if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
-    const marks = assetMarks(a);
-    if (marks) thumb.append(marks);
     return decorate(h('li', { 'data-asset': a.id, 'aria-label': `${a.title}, ${marksOf(a).map((m) => `${m.text.toLowerCase()}, `).join('')}${statusLabel(a.status)}` }, h('div', { class: `card tile` },
       sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
@@ -586,7 +577,7 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       h('span', { class: 'tile-meta' }, (() => {
         const meta = `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`;
         return h('span', { title: meta }, meta);              // texte complet au survol s'il est tronqué
-      })(), statusBadge(a.status), missingDot(a)))), a, i);
+      })(), stateDots(a)))), a, i);
   }));
 }
 

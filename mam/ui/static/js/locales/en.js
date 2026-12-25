@@ -1385,6 +1385,7 @@ export const EN = {
 "Fiche média : aller au point d’entrée / de sortie": "Media page: go to the in / out point",
 "Fiche média : point d’entrée / de sortie (en lecture ou à l’arrêt)": "Media page: in / out point (playing or paused)",
 "Fichier": "File",
+"Fichier absent": "File missing",
 "Fichier absent du stockage": "File missing from storage",
 "Fichier absent du stockage.": "File missing from storage.",
 "Fichier analysé": "Analysed file",

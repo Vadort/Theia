@@ -290,7 +290,8 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .badge { display: inline-flex; align-items: center; vertical-align: .17em; gap: .3rem; padding: .06rem .45rem; border-radius: 3px; font-size: .75rem; font-weight: 650;
   border: 1px solid transparent; white-space: nowrap; background: var(--surface-3); color: var(--muted); }
 .badge::before { content: ""; flex: none; width: .36rem; height: .36rem; border-radius: 50%; background: currentColor; opacity: .9; }
-.badge-access::before, .badge-admin::before, .badge-plain::before, .badge-clip::before { display: none; }
+.badge-access::before, .badge-admin::before, .badge-plain::before { display: none; }
+.badge-clip { padding: 0; background: none; color: var(--text); font-weight: 500; } .badge-clip::before { width: 8px; height: 8px; background: var(--primary); opacity: 1; }
 .badge-pending { color: var(--muted); }
 .badge-processing { color: var(--info); background: var(--info-bg); }
 .badge-processing::before { animation: pulse 1.2s ease-in-out infinite; }
@@ -412,11 +413,15 @@ a.home-title:hover, .home-tile:hover .home-title, .home-row:hover .home-title { 
 .thumb { position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-3); border-radius: var(--radius); color: var(--faint); font-size: 1.4rem; text-align: center; overflow: hidden; }
 .thumb.has-img { padding: 0; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.clip-badge { display: inline-flex; gap: .25rem; margin-left: .45rem; vertical-align: .1em; font-size: .72rem; font-weight: 650; }
-.clip-badge > span { padding: .05rem .4rem; border-radius: 3px; background: var(--surface-3); color: var(--muted); }
-.clip-badge > .is-clip, .badge-clip { background: var(--primary-strong); color: var(--primary-text); }   /* subclip : en surbrillance */
-.thumb .clip-badge { position: absolute; left: .35rem; bottom: .35rem; margin: 0; }
-.thumb .clip-badge > span:not(.is-clip) { background: rgb(0 0 0 / 75%); color: #fff; }
+.state-dots { display: inline-flex; flex: none; align-items: center; gap: .3rem; }
+.state-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }   /* indexé */
+.state-dot.is-clip { background: var(--primary); } .state-dot.is-archive { background: var(--brand-ember); } .state-dot.is-missing { background: var(--err); }
+.thumb .state-dots { position: absolute; left: .35rem; bottom: .35rem; padding: .25rem .35rem; border-radius: 3px; background: rgb(0 0 0 / 75%); }
+.state-marks { display: inline-flex; gap: .7rem; margin-left: .6rem; font-size: .8rem; font-weight: 500; color: var(--muted); }
+.badge-indexed:has(+ .state-marks) { padding: 0; background: none; color: var(--muted); font-size: .8rem; font-weight: 500; }
+.badge-indexed:has(+ .state-marks)::before { width: 8px; height: 8px; background: var(--ok); opacity: 1; }
+.state-marks > span, .dots-legend > span { display: inline-flex; align-items: center; gap: .35rem; }
+.dots-legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .6rem 0 .2rem; font-size: .8rem; }
 .transcript-head { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
 .transcript { list-style: none; margin: 0; padding: 0; max-height: 24rem; overflow-y: auto; }
 .transcript-line { display: flex; gap: .75rem; width: 100%; padding: .35rem .5rem; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -430,7 +435,7 @@ a.home-title:hover, .home-tile:hover .home-title, .home-row:hover .home-title { 
    seule ligne ; le texte de gauche se tronque (…), le statut ne se comprime ni ne passe à la ligne. */
 .grid .tile-meta { margin-top: auto; min-height: 1.4rem; }
 .grid .tile-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.grid .tile-meta > .badge, .grid .tile-meta > .missing-dot { flex: none; }
+.grid .tile-meta > .state-dots { flex: none; }
 .pager { display: flex; gap: .5rem; align-items: center; justify-content: center; margin: 1rem 0; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; margin: 0; padding: 0; }
 .segmented > .btn { border: 0; border-radius: 0; background: none; color: var(--muted); }
@@ -1229,8 +1234,6 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 
 /* Stockages : état par nœud (Swarm à plusieurs nœuds) */
 .node-states { margin: 0; padding-left: 1.1rem; display: grid; gap: .15rem; }
-/* Haute résolution absente du stockage : bille rouge à côté du badge de statut (liste des médias). */
-.missing-dot { display: inline-block; flex: none; box-sizing: content-box; width: 7px; height: 7px; margin-left: .5rem; border-radius: 50%; background: var(--err); vertical-align: middle; }
 /* Médias (liste, vignettes, aperçu) : statut sobre — pastille + texte, sans fond teinté ; texte coloré seulement en échec.
    Pastille en pixels entiers et non compressible : toujours un cercle parfait. */
 .library .badge:is(.badge-pending, .badge-processing, .badge-indexed, .badge-ready, .badge-failed) { gap: .4rem; padding: 0; background: none;

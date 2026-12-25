@@ -5,7 +5,7 @@ import { mediaUrl } from '../api.js';
 import { announce, busy, errorState, h, loadingState, replace, stateBox } from '../dom.js';
 import { KIND_LABELS, SERVICE_LABELS, formatBytes, formatClock, formatRelative } from '../format.js';
 import { icon } from '../icons.js';
-import { assetMarks } from '../marks.js';
+import { stateDots } from '../marks.js';
 import { canUpload, hasCap } from '../perm.js';
 import { startPolling } from '../polling.js';
 import { projectLogo } from '../projectlogo.js';
@@ -113,7 +113,7 @@ export async function render({ api, state, main, signal }) {
     replace(resume.body, h('ul', { class: 'home-strip' }, items.map((a) => {
       const thumb = thumbnail(a);
       if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
-      const marks = assetMarks(a);
+      const marks = stateDots(a, { status: false });
       if (marks) thumb.append(marks);
       if (a.position_seconds && a.duration_seconds) {
         const bar = h('span', { class: 'home-seen' });
