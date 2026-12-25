@@ -120,7 +120,7 @@ export const AUDIT_LABELS = {
   mxl_recording_stop_requested: 'Arrêt d’un enregistrement MXL demandé', mxl_domain_change_requested: 'Changement de domaine MXL demandé',
   mxl_domain_applied: 'Domaine MXL appliqué', mxl_domain_apply_failed: 'Domaine MXL non appliqué', storage_created: 'Stockage ajouté',
   storage_updated: 'Stockage modifié', storage_deleted: 'Stockage supprimé', storage_scan_requested: 'Scan d’un stockage demandé',
-  settings_updated: 'Paramètres modifiés', metadata_field_created: 'Champ de métadonnées créé',
+  settings_updated: 'Paramètres modifiés', airlog_imported: 'Journal de diffusion lu', metadata_field_created: 'Champ de métadonnées créé',
   metadata_field_updated: 'Champ de métadonnées modifié', metadata_field_deleted: 'Champ de métadonnées supprimé',
   saved_search_created: 'Recherche enregistrée créée', saved_search_updated: 'Recherche enregistrée modifiée',
   saved_search_deleted: 'Recherche enregistrée supprimée', ldap_config_updated: 'Annuaire : réglages modifiés',

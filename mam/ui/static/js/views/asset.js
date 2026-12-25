@@ -16,6 +16,7 @@ import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
 import { filesSection } from '../asset-files.js';
+import { airSection } from '../air-events.js';
 import { historySection } from '../history.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
@@ -218,6 +219,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
   let transcript = null;                // onglet « Transcription », seulement si le média en a une
+  let air = null;                              // onglet « Antenne », seulement si le média est passé à l'antenne
   let links = null;                            // fichiers d'un projet de montage
   let files = null;                            // arborescence des fichiers du média
   let history = null;                          // historique des actions (journal d'audit, workflows)
@@ -467,6 +469,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       { id: 'files', label: 'Fichiers', title: 'Fichiers du média', nodes: [h('div', { class: 'card' }, files.node), subclips.section ? null : annots.node] },
       sends ? { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) } : null,
       runs ? { id: 'workflows', label: runs.label, title: 'Workflows du média', nodes: h('div', { class: 'card' }, runs.node) } : null,
+      air ? { id: 'air', label: 'Antenne', title: 'Passages à l’antenne', nodes: h('div', { class: 'card' }, air) } : null,
       { id: 'versions', label: 'Versions', title: `Versions (actuelle : v${asset.file_version || 1})`, nodes: h('div', { class: 'card' }, versions.node) },
       { id: 'history', label: 'Historique', nodes: h('div', { class: 'card' }, history.node) },
     ].filter(Boolean));
@@ -514,7 +517,9 @@ export async function render({ api, state, args, params = {}, main, signal, navi
   };
 
   replace(main, loadingState('Chargement du média…'));
-  const [first, spoken] = await Promise.all([api.asset(args.id, signal), loadToken().then(() => api.transcript(args.id, signal).catch(() => null))]);
+  const [first, spoken, aired] = await Promise.all([api.asset(args.id, signal), loadToken().then(() => api.transcript(args.id, signal).catch(() => null)),
+    api.assetAirEvents(args.id, signal).catch(() => null)]);
+  air = airSection(aired);
   if (spoken?.segments?.length) transcript = transcriptSection({ data: spoken, getVideo: () => preview.node?.querySelector?.('video') || null });
   draw(first);
   api.recordView(args.id).catch(() => {});

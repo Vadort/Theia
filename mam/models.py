@@ -1233,3 +1233,50 @@ class FileCheck(Base):
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     found_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # début du problème
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # prochain essai (défaut, lecture remise à plus tard)
+
+
+class ActivityEvent(Base):
+    """Média ingéré ou livré, recopié ici (mam.activity_stats) : les statistiques restent justes après la suppression du média
+    ou de l'historique des jobs. `folder` : dossier de premier niveau (« service ») au moment du passage."""
+
+    __tablename__ = "activity_events"
+
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)       # ingest | send | delivery
+    ref_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)           # média, envoi ou travail de workflow
+    month: Mapped[str] = mapped_column(String(7), index=True)             # AAAA-MM, heure locale
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    folder_id: Mapped[uuid.UUID | None] = mapped_column()
+    folder: Mapped[str] = mapped_column(String(255), default="")
+    seconds: Mapped[float] = mapped_column(Float, default=0)
+    bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class StorageDay(Base):
+    """Médias présents chaque jour, par dossier de premier niveau."""
+
+    __tablename__ = "storage_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    folder: Mapped[str] = mapped_column(String(255), primary_key=True, default="")
+    assets: Mapped[int] = mapped_column(Integer, default=0)
+    seconds: Mapped[float] = mapped_column(Float, default=0)
+    bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class AirEvent(Base):
+    """Passage à l'antenne lu dans un journal du playout (mam.airlog). Gardé après la suppression du média."""
+
+    __tablename__ = "air_events"
+    __table_args__ = (Index("ix_air_events_asset", "asset_id", "started_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    key: Mapped[str] = mapped_column(String(64), unique=True)             # un même passage relu n'est compté qu'une fois
+    channel: Mapped[str] = mapped_column(String(100))
+    house_id: Mapped[str | None] = mapped_column(String(255))
+    title: Mapped[str | None] = mapped_column(String(255))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    duration: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(16))                       # aired | partial | failed
+    source: Mapped[str | None] = mapped_column(String(400))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

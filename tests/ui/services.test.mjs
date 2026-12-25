@@ -1814,6 +1814,17 @@ test('profils d’encodage : résumé d’après les réglages visibles', () => 
     { key: 'prores_profile', choices: { hq: '422 HQ' }, when: ['video_codec', ['prores']] }, { key: 'crf', when: ['video_codec', ['h264']] },
     { key: 'video_bitrate', when: ['video_codec', ['h264']] }, { key: 'resolution', choices: { keep: 'Conserver', custom: 'Autre' } }, { key: 'audio_codec', choices: { aac: 'AAC' } }];
   assert.equal(profileSummary(params, { container: 'mp4', video_codec: 'h264', rate_control: 'bitrate', video_bitrate: 8000, crf: 20, resolution: 'custom', width: 960, height: 540, audio_codec: 'aac' }),
-    'MP4 · H.264 · 8000 kbit/s · 960 × 540 · AAC');
+    'MP4 · H.264 · VBR 8000 kbit/s · 960 × 540 · AAC');
   assert.equal(profileSummary(params, { container: 'mov', video_codec: 'prores', prores_profile: 'hq', crf: 20, resolution: 'keep', audio_codec: 'aac' }), 'MOV · ProRes · 422 HQ · AAC');
+});
+
+test('statistiques : heures lisibles, séries par service, haut de l’axe', async () => {
+  const { airTime, hoursText, niceMax, series } = await import('../../mam/ui/static/js/stats.js');
+  assert.deepEqual([0, 20, 1800, 45000].map(hoursText), ['0 h', '1 min', '30 min', '12,5 h']);
+  assert.deepEqual([0, 0.3, 7, 100, 101].map(niceMax), [1, 0.5, 10, 100, 200]);
+  assert.deepEqual([12.4, 95, 7200].map(airTime), ['12 s', '1 min 35', '2 h']);
+  const a = (seconds) => ({ count: 1, seconds, bytes: 2 });
+  const data = { months: ['2026-11', '2026-12'], rows: [{ month: '2026-12', folder: 'A', ingested: a(10) }, { month: '2026-12', folder: 'B', ingested: a(5) }] };
+  assert.deepEqual(series(data, 'ingested').map((p) => p.seconds), [0, 15]);
+  assert.deepEqual(series(data, 'ingested', 'B')[1], { month: '2026-12', count: 1, seconds: 5, bytes: 2 });
 });

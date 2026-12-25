@@ -37,7 +37,7 @@ protection. Le détail des droits est dans [access-control.md](access-control.md
 | [Ingest](#ingest) | `ingest.manage`, ou `ingest.view` avec le droit de dépôt sur le dossier |
 | MXL | `mxl.view` ; voir [ingest.md](ingest.md#ingest-mxl-media-exchange-layer--bêta) |
 | [Stockage](#stockage) | `storages.view` ; indexer : `storages.scan` ; gérer : `storages.manage` |
-| [Activité](#activité) | `activity.view` ; onglet Journal : `audit.view` |
+| [Activité](#activité) | `activity.view` ; onglet Statistiques : `stats.view` ; onglet Journal : `audit.view` |
 | [Utilisateurs](#utilisateurs), Groupes, Annuaire | selon les droits d'administration |
 | Dossiers et droits | administrateurs et responsables de dossier |
 | [Paramètres](#paramètres) | `settings.manage` |
@@ -207,6 +207,15 @@ En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois 
 | Travaux | en attente, en cours et en échec par sorte de travail ; conteneurs FFmpeg occupés ; carte graphique détectée, essais et bouton **Revérifier** (`settings.manage`) ; bilan des workflows sur 24 h |
 | État du système | chaque service : état, occupation, file de tâches, échecs des dernières 24 h |
 | Journal | qui a fait quoi, avec filtres ; conservé `AUDIT_RETENTION_DAYS` jours (90 par défaut) |
+
+**Statistiques.** Heures de média ingérées, livrées et stockées, mois par mois, pour tous les services ou un seul. Un service est un dossier
+de premier niveau. « Ingéré » ne compte ni les subclips, ni les médias tirés d'un autre par un workflow. « Livré » compte les Send to et la
+brique « Livrer ». Les chiffres sont mis à jour toutes les 10 minutes et restent justes après la suppression d'un média. Le stock est relevé
+une fois par jour, à partir de la mise en service.
+
+**Passages à l'antenne.** Médias diffusés sur la période choisie, avec le nombre de passages et la durée, à télécharger en CSV pour les
+déclarations de droits. Voir [Journal de diffusion](media-processing.md#journal-de-diffusion). Sur la fiche d'un média déjà passé à l'antenne,
+l'onglet « Antenne » donne chaque passage.
 
 ### Utilisateurs
 

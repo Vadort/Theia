@@ -1720,3 +1720,30 @@ input[type="radio"]:checked::before { transform: scale(1); }
 input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .5; cursor: not-allowed; }
 @media (forced-colors: active) { input[type="checkbox"], input[type="radio"] { appearance: auto; } }
 @media (prefers-contrast: more) { input, select, textarea { border-color: var(--field-border); } .select-menu { border: 1px solid var(--border-strong); } }
+
+/* Activité → Statistiques. */
+.stat-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1.2rem; margin: .4rem 0 .9rem; }
+.stat-head h2 { margin: 0; }
+.stat-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .6rem; }
+.stat-filters label { color: var(--muted); }
+.stat-filters select, .stat-filters input { width: auto; }
+.stat-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: .9rem; --stat-series: #338ced; }
+:root[data-theme="light"] .stat-charts { --stat-series: #257de0; }
+.stat-card { margin: 0; }
+.stat-card h3 { margin: 0; }
+.stat-value { margin: .1rem 0 .5rem; font-size: 1.6rem; font-weight: 650; }
+.stat-value .muted { margin-left: .5rem; font-size: .85rem; font-weight: 400; }
+.stat-chart { display: block; width: 100%; height: auto; }
+.stat-grid-line { stroke: var(--border); }
+.stat-axis { stroke: var(--border-strong); }
+.stat-tick { fill: var(--muted); font-size: 10.5px; }
+.stat-hit { fill: transparent; }
+.stat-bar { outline: none; }
+.stat-bar path { fill: var(--stat-series); }
+.stat-bar:hover .stat-hit, .stat-bar:focus-visible .stat-hit { fill: var(--surface-3); }
+.stat-tip { min-height: 1.4em; margin: .3rem 0 0; color: var(--muted); font-size: .85rem; }
+.stat-details { margin: 1rem 0; }
+.stat-details summary { cursor: pointer; }
+.stat-details[open] summary { margin-bottom: .6rem; }
+.stat-charts + .help { margin-top: .7rem; }
+.stat-air { margin-top: 2.2rem; }

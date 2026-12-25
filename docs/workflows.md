@@ -253,6 +253,16 @@ média est remplacé par le résultat ; un média existant n'est jamais modifié
 s'ajoutent à cette liste et au « Format de sortie » des briques Incrustation, Conversion, Slate et Sous-titres. En modifier un s'applique aux jobs lancés ensuite, sans toucher aux workflows. L'éditeur ne propose que ce qui va ensemble. H.264
 et H.265 utilisent la carte NVIDIA si elle est disponible ; AV1 est toujours fait par le processeur, donc plus lent.
 
+**Débit et GOP** (H.264, H.265, VP9, AV1, MPEG-2) :
+
+| Réglage | Effet |
+|---|---|
+| Qualité constante | qualité fixe, débit libre |
+| VBR | débit moyen visé, avec un débit maximal (0 : égal au débit vidéo) |
+| CBR | débit constant, souvent demandé pour la diffusion ; pas en AV1 |
+| GOP | images entre deux images clés ; 25 = une par seconde à 25 i/s, 1 = images clés seulement, 0 = choix de l'encodeur |
+| Images B | H.264 et MPEG-2 ; le GOP doit compter au moins 2 images de plus |
+
 **Cadence** : images dupliquées ou supprimées (par défaut), fondu, ou interpolation de mouvement, plus lente.
 
 **Agrandir et réduire** gardent les proportions et ne font jamais l'inverse : une source déjà à la bonne taille est seulement réencodée.

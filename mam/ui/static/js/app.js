@@ -29,7 +29,7 @@ const routes = [
   { path: '/workflows', load: () => import('./views/workflows.js'), nav: 'workflows', cap: 'workflows.view' },
   { path: '/mxl', load: () => import('./views/mxl.js'), nav: 'mxl', cap: 'mxl.view' },
   { path: '/storages', load: () => import('./views/storages.js'), nav: 'storages', cap: 'storages.view' },
-  { path: '/activity', load: () => import('./views/activity.js'), nav: 'activity', cap: 'activity.view' },
+  { path: '/activity', load: () => import('./views/activity.js'), nav: 'activity', cap: ['activity.view', 'stats.view'] },
   { path: '/account', load: () => import('./views/account.js'), nav: 'account' },
   { path: '/folders', load: () => import('./views/explorer.js'), nav: 'folders' },
   { path: '/admin/folders', load: () => import('./views/folders.js'), nav: 'folders' },
@@ -216,8 +216,9 @@ async function render() {
   }
   if (!route.public && state.me.must_change_password && path !== '/change-password') { navigate('/change-password'); return; }
   renderHeader(route.public ? null : route.nav);
-  if (route.cap && !hasCap(state.me, route.cap)) {
-    clear(main).append(deniedState(`Cette page demande le droit « ${capLabel(route.cap)} ». Demandez-le à un administrateur.`));
+  const caps = [route.cap || []].flat();
+  if (caps.length && !caps.some((c) => hasCap(state.me, c))) {
+    clear(main).append(deniedState(`Cette page demande le droit « ${capLabel(caps[0])} ». Demandez-le à un administrateur.`));
     focusTitle();
     return;
   }

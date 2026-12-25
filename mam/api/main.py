@@ -34,6 +34,7 @@ from mam.api.group_routes import router as group_router
 from mam.api.home_routes import router as home_router
 from mam.api.ldap_routes import router as ldap_router
 from mam.api.mxl_routes import router as mxl_router
+from mam.api.stats_routes import router as stats_router
 from mam.api.storage_routes import router as storage_router
 from mam.api.system_routes import router as system_router
 from mam.api.tams_routes import router as tams_router, settings_router as tams_settings_router
@@ -99,6 +100,7 @@ app.include_router(group_router)
 app.include_router(ldap_router)
 app.include_router(mxl_router)
 app.include_router(system_router)
+app.include_router(stats_router)
 app.include_router(capability_router)
 app.include_router(workflow_router)
 app.include_router(saved_search_router)

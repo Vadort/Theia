@@ -206,6 +206,25 @@ Version normalisée de chaque vidéo, produite **à côté de l'original**. Le p
 - **Espace** : le job est refusé tout de suite si la place manque (`PIVOT_MIN_FREE_BYTES`, `PIVOT_MAX_BYTES`).
 - **Télécharger** : bouton de la fiche, ou `GET /assets/{id}/pivot` (droit `read`).
 
+## Journal de diffusion
+
+Le playout écrit un journal (« as-run ») de ce qui est vraiment passé à l'antenne. Theia le lit et note chaque passage sur la fiche du média.
+
+1. Le playout dépose ses journaux dans un dossier d'un stockage SMB/NFS connu de Theia.
+2. **Paramètres → Échanges → Journal de diffusion** : choisir ce stockage et ce dossier, puis activer la lecture. Theia relit le dossier
+   chaque minute et n'y écrit rien. « Lire un fichier » charge un journal à la main.
+
+Formats lus : CSV, texte à colonnes (tabulation, `;`, `,`, `|`) et XML. Les noms de colonnes courants sont reconnus ; sinon, écrivez-les
+dans « Noms des colonnes ». Il faut au moins une date (colonne, ou nom du fichier comme `asrun_2026-12-25.csv`), une heure, et un identifiant
+ou un titre.
+
+Un média est reconnu par son ID court, puis par le nom du fichier envoyé (Send to), puis par son propre nom de fichier. Si plusieurs médias
+portent ce nom, le passage reste sans média : mieux vaut rien qu'une fausse déclaration. Relire un journal n'ajoute rien en double, et rattache
+les passages dont le média est arrivé entre-temps.
+
+**Sans playout, pour essayer** : `python3 scripts/simulators/playout.py --media DOSSIER_DES_VIDÉOS --log DOSSIER_DES_JOURNAUX` joue les fichiers
+d'un dossier et écrit un journal. `--day 2026-12-24` écrit d'un coup une journée entière.
+
 ## Pour les développeurs
 
 Code : `mam/transcoder/`, `mam/launcher/`, `mam/pivot.py`, `mam/pad_r103.cl`. Tests : `test_ffmpeg_slots.py`, `test_launcher.py`,

@@ -139,6 +139,7 @@ Un **groupe** réunit des personnes qui ont besoin des mêmes droits. Un compte 
 | | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |
 | Annuaire | `directory.manage` | synchronisation AD/LDAP : fréquence, règle des absents, correspondances de groupes ; serveur et recherche : administrateurs seulement |
 | Activité | `activity.view` | page Activité (services, workers, files, FFmpeg) |
+| | `stats.view` | onglet Statistiques : heures ingérées, livrées et stockées, passages à l'antenne (tous dossiers confondus) |
 | Audit | `audit.view` | journal d'audit |
 
 | Action sur les médias | Droit | Droit du dossier aussi requis |

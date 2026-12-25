@@ -235,6 +235,7 @@ ressaisir.
 |---|---|
 | `workflow-constants` | variables `{const.nom}` ; 409 si une variable retirée est employée |
 | `encode-profiles` (et `/{id}`) | profils d'encodage personnels : `POST` crée, `PUT` modifie (jobs suivants), `DELETE` supprime ; 409 si un workflow l'emploie |
+| `airlog` | journal de diffusion : `GET` et `PUT` (stockage, dossier, chaîne, fuseau, colonnes) |
 | `logos` (et `/{id}`, `/{id}/image`) | logos de la brique « Incrustation » : `POST` ajoute un PNG ou un JPEG (10 Mo au plus), `PATCH` renomme, `PUT …/image` remplace l'image, `DELETE` supprime ; 409 si un workflow l'emploie |
 | `workflow-loops` | protection contre les boucles de workflows |
 | `delivery-targets` (et `/{id}/test`) | destinations SFTP, FTPS, FTP, S3 et TAMS |

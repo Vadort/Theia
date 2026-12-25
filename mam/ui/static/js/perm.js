@@ -52,7 +52,7 @@ export const CAP_LABELS = {
   'ingest.view': 'Ingest : voir', 'ingest.manage': 'Ingest : gérer', 'mxl.view': 'MXL : voir', 'mxl.manage': 'MXL : gérer',
   'storages.view': 'Stockage : voir', 'storages.scan': 'Stockage : lancer un scan', 'storages.manage': 'Stockage : gérer',
   'settings.manage': 'Paramètres : gérer', 'users.manage': 'Utilisateurs : gérer les comptes',
-  'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
+  'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir', 'stats.view': 'Statistiques : voir',
   'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
   'assets.classify': 'Classer en lecture seule', 'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
   'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer', 'workflows.run': 'Workflows : lancer', 'workflows.approve': 'Workflows : valider',
@@ -76,7 +76,7 @@ export function navFor(me, folders) {
   if (hasCap(me, 'workflows.view')) items.push({ href: '#/workflows', label: 'Workflows', id: 'workflows' });
   if (hasCap(me, 'storages.view')) items.push({ href: '#/storages', label: 'Stockage', id: 'storages' });
   items.push({ href: '#/folders', label: 'Dossiers', id: 'folders' });   // explorateur, pour tous (actions selon les droits)
-  if (hasCap(me, 'activity.view')) items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
+  if (hasCap(me, 'activity.view') || hasCap(me, 'stats.view')) items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
   return items;
 }
 

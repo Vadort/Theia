@@ -46,6 +46,8 @@ CATALOG: tuple[Capability, ...] = (
                "droits", "Utilisateurs", "tool"),
     Capability("directory.manage", "Gérer", "synchronisation de l'annuaire AD/LDAP et groupes liés (serveur et recherche : administrateurs)", "Annuaire", "tool"),
     Capability("activity.view", "Voir", "page Activité : services, workers, files de tâches", "Activité", "tool"),
+    Capability("stats.view", "Voir les statistiques", "page Activité : heures ingérées, livrées et stockées par service, et passages à "
+               "l'antenne (tous dossiers confondus)", "Activité", "tool"),
     Capability("audit.view", "Consulter", "journal d'audit (connexions, droits, dépôts, suppressions…)", "Audit", "tool"),
     Capability("assets.download", "Télécharger l'original", "original, versions précédentes et format pivot (droit de "
                "lecture du dossier aussi requis)", "Actions sur les médias", "action"),

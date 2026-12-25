@@ -101,6 +101,7 @@ class Param:
     min: int | None = None
     max: int | None = None
     when: tuple | None = None        # (clé, (valeurs…)) : affiché seulement si l'autre paramètre a l'une de ces valeurs
+    when_also: tuple | None = None    # 2e condition, même forme que `when` : les deux doivent être vraies
     choices_when: tuple | None = None    # (clé, {valeur: [choix permis]}) : choix proposés selon l'autre paramètre
     presets: dict | None = None          # profils : {clé: {"label", "values"}} appliqués d'un coup par l'éditeur
     field_types: tuple | None = None     # type « field » : seulement les champs de ces types (ex. ("bool",))

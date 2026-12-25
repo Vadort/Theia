@@ -1230,6 +1230,9 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
         from mam.workflows.triggers import WatchFolders
         watch = WatchFolders(make_runner())
         threading.Thread(target=watch.run_forever, args=(stop,), name="workflow-watch", daemon=True).start()
+        # Journaux de diffusion déposés par le playout (Paramètres) : lus ici, le nœud media a les montages.
+        from mam.airlog import AirlogWatcher
+        threading.Thread(target=AirlogWatcher(get_session, s.storage_mount_root).run_forever, args=(stop,), name="airlog", daemon=True).start()
         # Sauvegardes de la base (Paramètres) : ici aussi pour les montages ; une seule à la fois (mam.dbbackup).
         from mam.dbbackup import DbBackups
         backups = DbBackups(make_runner(), s.database_url, s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else None,

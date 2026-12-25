@@ -3,9 +3,8 @@
 
 /** Paramètre affiché seulement si un autre a l'une des valeurs prévues (`when` : [clé, [valeurs]]). */
 export function paramVisible(param, params) {
-  if (!param.when) return true;
-  const [key, values] = param.when;
-  return values.map(String).includes(String(params?.[key]));
+  const holds = (rule) => !rule || rule[1].map(String).includes(String(params?.[rule[0]]));
+  return holds(param.when) && holds(param.when_also);
 }
 
 /** Choix proposés selon un autre paramètre (`choices_when` : [clé, {valeur: [choix]}]) ; tous si non prévu. */

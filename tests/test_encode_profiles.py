@@ -94,3 +94,29 @@ def test_imported_workflow_keeps_the_settings_of_an_unknown_profile(admin):
     assert wf.status_code == 201, wf.text
     p = wf.json()["graph"]["nodes"][1]["params"]
     assert p["profile"] == "custom" and p["video_bitrate"] == 6000
+
+
+def _args(**p):
+    from mam.workflows import media
+    o = media.clean_transcode({"container": "mp4", "video_codec": "h264", "audio_codec": "aac", **p})
+    return " ".join(media._video_args(o, False, 2)), " ".join(media._nvenc_args(o)) if o["video_codec"] in ("h264", "h265") else ""
+
+
+def test_vbr_cbr_and_gop_arguments():
+    from mam.workflows import media
+    cpu, gpu = _args(rate_control="bitrate", video_bitrate=5000)                      # anciens réglages : inchangés
+    assert cpu.endswith("-b:v 5000k -maxrate 5000k -bufsize 10000k") and gpu.endswith("-rc vbr -b:v 5000k -maxrate 5000k -bufsize 10000k")
+    cpu, gpu = _args(rate_control="bitrate", video_bitrate=5000, max_bitrate=8000, gop=50, b_frames="2")
+    assert "-b:v 5000k -maxrate 8000k -bufsize 16000k -g 50 -bf 2" in cpu and gpu.endswith("-maxrate 8000k -bufsize 16000k -g 50 -bf 2")
+    cpu, gpu = _args(rate_control="cbr", video_bitrate=5000, gop=25)
+    assert "-minrate 5000k -maxrate 5000k -bufsize 5000k -x264-params nal-hrd=cbr -g 25" in cpu
+    assert "-rc cbr -b:v 5000k -maxrate 5000k -bufsize 5000k -g 25" in gpu and "minrate" not in gpu
+    assert _args(gop=1)[1].endswith("-g 0") and _args(gop=1)[0].endswith("-g 1 -bf 0") and _args(gop=3)[1].endswith("-g 3 -bf 1") and "-g" not in _args()[0].split()
+    assert "strict-cbr=1" in _args(video_codec="h265", rate_control="cbr")[0]
+    for bad, field in (({"video_codec": "av1", "rate_control": "cbr"}, "rate_control"), ({"rate_control": "bitrate", "video_bitrate": 5000, "max_bitrate": 100}, "max_bitrate"),
+                       ({"gop": 4, "b_frames": "3"}, "b_frames"), ({"gop": 601}, "gop")):
+        with pytest.raises(media.OptionError) as exc:
+            _args(**bad)
+        assert field in exc.value.errors, bad
+    m = media.clean_transcode({"container": "mxf", "video_codec": "mpeg2", "audio_codec": "pcm_s24le"})
+    assert m["rate_control"] == "bitrate"

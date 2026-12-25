@@ -11,6 +11,9 @@ Première version publique, en préparation (0.1.0).
 - Proxys H.264, vignettes, format pivot, encodage NVENC facultatif, chaque encodage dans un conteneur isolé
 - Ingest SRT et MXL (bêta), stockages SMB / NFS, Send to
 - Workflows en briques, avec déclencheurs, livraison, archivage et transcription
+- Statistiques d'activité : heures ingérées, livrées et stockées, par service et par mois
+- Journal de diffusion du playout : passages à l'antenne sur chaque fiche, rapport CSV ; playout simulé pour essayer
+- Profils d'encodage et brique « Transcoder » : VBR, CBR, débit maximal, GOP et images B
 - Traitements plus rapides : filtres GPU compilés une seule fois, source copiée une seule fois (briques, vignette, proxy),
   fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast` ;
   longs médias : changement de cadence fait par la carte quand la taille ne change pas, détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres

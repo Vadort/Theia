@@ -91,7 +91,13 @@ FRAME_RATES = {"keep": "Conserver", "23.976": "23,976", "24": "24", "25": "25", 
 FPS_EXPR = {"23.976": "24000/1001", "29.97": "30000/1001", "59.94": "60000/1001"}
 PIX_FMTS = {"auto": "Automatique (selon le codec)", "yuv420p": "4:2:0 8 bits", "yuv422p": "4:2:2 8 bits",
             "yuv420p10le": "4:2:0 10 bits", "yuv422p10le": "4:2:2 10 bits", "yuv444p10le": "4:4:4 10 bits"}
-RATE_CONTROLS = {"crf": "Qualité constante", "bitrate": "Débit cible"}
+# « bitrate » : nom d'origine du débit variable, gardé pour les workflows déjà enregistrés.
+RATE_CONTROLS = {"crf": "Qualité constante", "bitrate": "VBR (débit variable)", "cbr": "CBR (débit constant)"}
+RATE_BY_CODEC = {"h264": ["crf", "bitrate", "cbr"], "h265": ["crf", "bitrate", "cbr"], "vp9": ["crf", "bitrate", "cbr"],
+                 "av1": ["crf", "bitrate"], "mpeg2": ["bitrate", "cbr"], "mjpeg": ["crf"]}
+GOP_CODECS = ("h264", "h265", "vp9", "av1", "mpeg2")
+B_FRAMES = {"auto": "Automatique", "0": "Aucune", "1": "1", "2": "2", "3": "3"}
+B_CODECS = ("h264", "mpeg2")            # H.265 : refusées par les cartes NVIDIA d'avant 2018
 X26X_PRESETS = {p: p for p in ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")}
 PRORES_PROFILES = {"proxy": "Proxy", "lt": "LT", "standard": "422", "hq": "422 HQ", "4444": "4444"}
 PRORES_IDS = {"proxy": ("0", "yuv422p10le"), "lt": ("1", "yuv422p10le"), "standard": ("2", "yuv422p10le"),
@@ -238,11 +244,23 @@ def clean_transcode(params: dict) -> dict:
     vc, ac = o["video_codec"], o["audio_codec"]
     # Vidéo
     o["rate_control"] = _choice(params, "rate_control", "crf", RATE_CONTROLS, e)
-    if vc == "mpeg2":
+    if vc == "mpeg2" and o["rate_control"] == "crf":
         o["rate_control"] = "bitrate"
+    if vc in RATE_BY_CODEC and o["rate_control"] not in RATE_BY_CODEC[vc]:
+        e["rate_control"] = f"{RATE_CONTROLS[o['rate_control']]} impossible en {VIDEO_CODECS[vc]}"
     lo, hi = CRF_CODECS.get(vc, (0, 63))
     o["crf"] = _int(params, "crf", {"h264": 20, "h265": 23, "vp9": 31, "av1": 30, "mjpeg": 3}.get(vc, 20), lo, hi, e)
     o["video_bitrate"] = _int(params, "video_bitrate", 15000 if vc == "mpeg2" else 8000, 100, 1_000_000, e)
+    o["max_bitrate"] = _int(params, "max_bitrate", 0, 0, 1_000_000, e)
+    if vc in BITRATE_CODECS and o["rate_control"] == "bitrate" and o["max_bitrate"]:
+        if vc == "av1":
+            e["max_bitrate"] = "débit maximal non disponible en AV1 : laissez 0"
+        elif o["max_bitrate"] < o["video_bitrate"]:
+            e["max_bitrate"] = "au moins le débit vidéo, ou 0"
+    o["gop"] = _int(params, "gop", 0, 0, 600, e)
+    o["b_frames"] = _choice(params, "b_frames", "auto", B_FRAMES, e) if vc in B_CODECS else "auto"
+    if o["b_frames"] != "auto" and o["gop"] and int(o["b_frames"]) and int(o["b_frames"]) + 1 >= o["gop"]:
+        e["b_frames"] = "trop d'images B pour ce GOP : il doit compter au moins 2 images de plus"
     o["preset"] = _choice(params, "preset", "medium", X26X_PRESETS, e)
     o["prores_profile"] = _choice(params, "prores_profile", "hq", PRORES_PROFILES, e)
     o["dnxhr_profile"] = _choice(params, "dnxhr_profile", "hq", DNXHR_PROFILES, e)
@@ -410,14 +428,17 @@ def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
         filters.append(f"format={pix}")
     args = ["-vf", ",".join(filters)] if filters else []
     rc, crf, br = opts["rate_control"], opts["crf"], opts["video_bitrate"]
-    bitrate = ["-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k"]
+    cbr, bitrate, gop = rc == "cbr", _rate_args(opts), _gop_args(opts)
     if vc in ("h264", "h265") and nvenc:
         args += _nvenc_args(opts)
     elif vc in ("h264", "h265"):
         args += ["-c:v", "libx264" if vc == "h264" else "libx265", "-preset", opts["preset"]]
         args += ["-crf", str(crf)] if rc == "crf" else bitrate
         if vc == "h265":
-            args += ["-x265-params", "log-level=error"]
+            args += ["-x265-params", "log-level=error" + (":strict-cbr=1" if cbr else "")]
+        elif cbr:
+            args += ["-x264-params", "nal-hrd=cbr"]
+        args += gop
     elif vc == "prores":
         args += ["-c:v", "prores_ks", "-profile:v", PRORES_IDS[opts["prores_profile"]][0], "-vendor", "apl0"]
     elif vc == "dnxhr":
@@ -428,16 +449,16 @@ def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
                  "-dc", "10", "-intra_vlc", "1", "-non_linear_quant", "1", "-qmin", "1", "-qmax", "12",
                  "-sc_threshold", "1000000000"]
     elif vc == "mpeg2":
-        args += ["-c:v", "mpeg2video", *bitrate]
+        args += ["-c:v", "mpeg2video", *bitrate, *gop]
     elif vc == "vp9":
         args += ["-c:v", "libvpx-vp9", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
-        args += ["-crf", str(crf), "-b:v", "0"] if rc == "crf" else bitrate
+        args += (["-crf", str(crf), "-b:v", "0"] if rc == "crf" else bitrate) + gop
     elif vc == "av1":
         # SVT-AV1 ignore « -threads » : sans « lp », il se règle sur tous les cœurs du serveur (mémoire comprise) et non
         # sur ceux du conteneur. Au-delà de 1440p, préréglage 10 : 3 fois plus rapide et moins de mémoire.
         size = opts["height"] if opts["resolution"] == "custom" else RES_SIZES.get(opts["resolution"], (0, 0))[1]
         args += ["-c:v", "libsvtav1", "-preset", "10" if size > 1440 else "8", "-svtav1-params", f"lp={min(6, max(1, threads))}"]
-        args += ["-crf", str(crf)] if rc == "crf" else ["-b:v", f"{br}k"]
+        args += (["-crf", str(crf)] if rc == "crf" else ["-b:v", f"{br}k"]) + gop
     elif vc == "ffv1":
         args += ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-slices", "16"]
     elif vc == "mjpeg":
@@ -445,11 +466,37 @@ def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
     return args
 
 
+def _rate_args(opts: dict) -> list[str]:
+    """Débit variable (plafond : débit maximal, ou le débit cible) ou constant."""
+    br = opts["video_bitrate"]
+    if opts["rate_control"] == "cbr":
+        return ["-b:v", f"{br}k", "-minrate", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{br}k"]
+    top = opts.get("max_bitrate") or br
+    return ["-b:v", f"{br}k", "-maxrate", f"{top}k", "-bufsize", f"{2 * top}k"]
+
+
+def _gop_args(opts: dict) -> list[str]:
+    """Longueur du GOP et images B ; rien si « automatique » : réglage de l'encodeur. GOP de 1 : images clés seulement."""
+    gop, b = opts.get("gop") or 0, opts.get("b_frames", "auto")
+    return [*(["-g", str(gop)] if gop else []), *(["-bf", "0" if gop == 1 else b] if b != "auto" or (gop == 1 and opts["video_codec"] in B_CODECS) else [])]
+
+
 def _nvenc_args(opts: dict) -> list[str]:
-    rc, crf, br = opts["rate_control"], opts["crf"], opts["video_bitrate"]
+    rc, crf = opts["rate_control"], opts["crf"]
     args = ["-c:v", NVENC_ENCODERS[opts["video_codec"]], "-preset", "p5", "-tune", "hq"]
-    return args + (["-rc", "vbr", "-cq", str(crf), "-b:v", "0"] if rc == "crf"
-                   else ["-rc", "vbr", "-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k"])
+    if rc == "crf":
+        args += ["-rc", "vbr", "-cq", str(crf), "-b:v", "0"]
+    else:
+        rate = _rate_args(opts)
+        if rc == "cbr":                                   # NVENC n'emploie pas « minrate »
+            del rate[2:4]
+        args += ["-rc", "cbr" if rc == "cbr" else "vbr", *rate]
+    gop = opts.get("gop") or 0
+    if gop == 1:
+        return [*args, "-g", "0"]                         # NVENC : 0 = images clés seulement (1 est refusé)
+    if gop and gop < 5 and opts.get("b_frames", "auto") == "auto":
+        return [*args, "-g", str(gop), "-bf", str(gop - 2)]   # le GOP doit dépasser le nombre d'images B + 1
+    return args + _gop_args(opts)
 
 
 def _audio_args(opts: dict) -> list[str]:

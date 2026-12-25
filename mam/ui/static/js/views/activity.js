@@ -2,6 +2,7 @@
 // « Journal » (qui a fait quoi ; droit audit.view). Un résumé en haut dit si tout va bien, quel que soit l'onglet.
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
 import { buildHash } from '../router.js';
+import { renderStats } from '../stats.js';
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
 import { SERVICE_LABELS, AUDIT_LABELS, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
 import { accelList } from '../pad-qc.js';
@@ -161,13 +162,22 @@ export async function render({ api, state, main, params = {}, signal }) {
   const work = h('div', {}, loadingState());
   const system = h('div', {}, loadingState());
   const audit = hasCap(state.me, 'audit.view') ? h('div', {}) : null;
+  const stats = hasCap(state.me, 'stats.view') ? h('div', {}) : null;
+  if (!hasCap(state.me, 'activity.view')) {      // statistiques seules
+    replace(main, pageHeader('Statistiques'), stats);
+    renderStats(api, stats, signal);
+    return undefined;
+  }
+  let statsReady = false;
   let auditReady = false;
   const tabs = tabbed([
     { id: 'work', label: 'Travaux', node: work },
     { id: 'system', label: 'État du système', node: system },
+    ...(stats ? [{ id: 'stats', label: 'Statistiques', node: stats }] : []),
     ...(audit ? [{ id: 'audit', label: 'Journal', node: audit }] : []),
   ], { label: 'Activité', selected: params.tab, onSelect: (id) => {
     history.replaceState(null, '', buildHash('/activity', id === 'work' ? {} : { tab: id }));
+    if (id === 'stats' && !statsReady) { statsReady = true; renderStats(api, stats, signal); }
     if (id === 'audit' && !auditReady) { auditReady = true; renderAudit(api, audit, signal); }
   } });
   replace(main, pageHeader('Activité', refresh), summary, tabs, checked);

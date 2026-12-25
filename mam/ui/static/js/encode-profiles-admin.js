@@ -10,10 +10,11 @@ export function profileSummary(params, values) {
   const label = (key) => brick[key]?.choices?.[values[key]] ?? values[key];
   const seen = (key) => brick[key] && paramVisible(brick[key], values);
   const own = { prores: 'prores_profile', dnxhr: 'dnxhr_profile' }[values.video_codec];
-  const rate = seen('video_bitrate') && (values.rate_control === 'bitrate' || values.video_codec === 'mpeg2') ? `${values.video_bitrate} kbit/s`
+  const rate = seen('video_bitrate') && (['bitrate', 'cbr'].includes(values.rate_control) || values.video_codec === 'mpeg2') ? `${values.rate_control === 'cbr' ? 'CBR' : 'VBR'} ${values.video_bitrate} kbit/s`
     : seen('crf') ? `CRF ${values.crf}` : '';
   const size = !seen('resolution') || values.resolution === 'keep' ? '' : values.resolution === 'custom' ? `${values.width} × ${values.height}` : label('resolution');
-  return [label('container'), label('video_codec'), own ? label(own) : '', rate, size, seen('fps') && values.fps !== 'keep' ? `${label('fps')} i/s` : '',
+  const gop = seen('gop') && Number(values.gop) > 0 ? `GOP ${values.gop}` : '';
+  return [label('container'), label('video_codec'), own ? label(own) : '', rate, gop, size, seen('fps') && values.fps !== 'keep' ? `${label('fps')} i/s` : '',
     label('audio_codec'), seen('loudness') && values.loudness !== 'none' ? label('loudness') : ''].filter(Boolean).join(' · ');
 }
 
