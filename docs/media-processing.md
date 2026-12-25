@@ -62,7 +62,7 @@ Par défaut, avec une carte NVIDIA : 4 places CPU et 6 places GPU, soit jusqu'à
 
 La mémoire peut réduire ce nombre : Theia ne réserve jamais plus de 80 % de celle du serveur. Il faut donc
 `(places CPU + places GPU) × FFMPEG_CONTAINER_MEMORY` ≤ 80 % de la mémoire. Avec 1 Go par conteneur, 10 places demandent un serveur de
-13 Go. Sinon le lanceur retire des places GPU et l'écrit dans ses logs (« places GPU ramenées à… »).
+13 Go ; un serveur de 12 Go y arrive avec `950m` par conteneur. Sinon le lanceur retire des places GPU et l'écrit dans ses logs (« places GPU ramenées à… »).
 
 **Pour aller plus vite**
 

@@ -54,14 +54,14 @@ où arrivent plusieurs liens s'exécute **une seule fois**, quand toutes les bra
 ## Jobs (exécutions)
 
 Chaque déclenchement crée un **job** qui avance de brique en brique. Le canevas montre en direct où sont les jobs ; choisir une
-brique affiche les médias qui s'y trouvent et ses 50 derniers passages, avec le temps passé.
+brique affiche les médias qui s'y trouvent et ses 50 derniers passages, avec leur issue et le temps passé.
 
 | État | Sens |
 |---|---|
 | En attente | attend son tour, un service ou une place FFmpeg |
 | En action | une brique travaille |
 | En pause | attend un délai, une décision, un événement ou un nouvel essai |
-| Terminé | toutes les branches sont finies |
+| Réussi | toutes les branches sont finies |
 | En échec | une brique a échoué ; les autres branches sont abandonnées |
 | Abandonné | annulé, ou arrêté par une brique Fin |
 
@@ -69,7 +69,8 @@ brique affiche les médias qui s'y trouvent et ses 50 derniers passages, avec le
 - **Annuler** arrête en quelques secondes les traitements en cours et les sous-workflows attendus. Un envoi « Send to » déjà créé ou
   une copie déjà commencée continuent.
 - **Supprimer** : dans les listes **En échec** et **Annulés**, un par un, par sélection ou tous à la fois. Les médias ne sont pas touchés.
-- **Conservation** : les jobs terminés partent après la durée de **Paramètres → Suppression des jobs** (30 jours par défaut).
+- **Réussi** veut dire que la brique a fait son travail : un contrôle qualité réussi peut avoir trouvé un défaut, à lire dans son rapport.
+- **Conservation** : les jobs finis partent après la durée de **Paramètres → Suppression des jobs** (30 jours par défaut).
 
 ### Priorité
 

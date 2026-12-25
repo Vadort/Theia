@@ -44,8 +44,8 @@ protection. Le détail des droits est dans [access-control.md](access-control.md
 
 ### Éléments communs
 
-- **Barre latérale** : les pages de production, puis celles d'administration. La pastille de Jobs compte les jobs en
-  échec, sinon ceux en cours.
+- **Barre latérale** : les pages de production, puis celles d'administration. À côté de Jobs et de Workflows, une
+  pastille bleue compte ce qui est en cours ou en attente ; rouge, il ne reste que des échecs.
 - **Barre supérieure** : recherche de médias (touche `/`), **Déposer**, Mon compte, déconnexion.
 - **Thème** : sombre par défaut, clair ou automatique.
 - **Listes de choix** : taper du texte filtre les choix, sans tenir compte des accents ni des majuscules. Sur un écran
@@ -68,7 +68,7 @@ La page s'actualise toute seule.
 
 **Chercher et filtrer**
 
-- Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, document) et par statut, tri.
+- Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, projet) et par statut, tri.
 - **Recherche avancée** : des critères « champ, condition, valeur », tous obligatoires. Par exemple « Type *n'est pas* Subclip » et
   « Résolution *au moins* Full HD ».
   - *est*, *n'est pas* : type, statut, mot-clé, émission, auteur, lieu, champs ajoutés par l'administrateur ;
@@ -172,7 +172,7 @@ Vignettes, proxys, formats pivot, envois et jobs de workflow, avec leur état, l
 - **Workflows** : lancer, modifier, activer ou désactiver, supprimer, **exporter** et **importer** en JSON. L'export ne
   contient ni la clé ni le secret d'un webhook ; un import arrive désactivé.
 - **Jobs du moteur** : étapes dépliables, rapports, relance, suppression, validations en attente. Un job est « en action »
-  dès que le traitement commence ; avant, il est « en attente ».
+  dès que le traitement commence ; avant, il est « en attente ». Fini, il est « réussi », « en échec » ou « abandonné ».
 - **Webhook** : adresse à appeler, bouton Copier et exemple `curl`, pour les gestionnaires de workflows.
 
 Le détail de chaque brique est dans [workflows.md](workflows.md).
@@ -213,6 +213,7 @@ En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois 
 - Recherche et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés).
 - Création avec un mot de passe généré et des groupes.
 - **Droits…** : onglet **Dossiers** (accès réels et leur origine) et onglet **Pages et actions** (aucun accès, voir, gérer).
+- **Débloquer la connexion** : lève tout de suite l'attente « Trop de tentatives » d'une personne ; administrateurs seulement.
 - Réinitialiser le mot de passe, désactiver, réactiver, supprimer. La suppression est définitive et demande de saisir
   « SUPPRIMER ».
 

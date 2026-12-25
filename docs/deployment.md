@@ -135,6 +135,16 @@ Retirer aussi son adresse de `MAM_WORKERS` dans `deploy/swarm/local.override.env
 
 Les autres : [installation.md](installation.md#options-les-plus-utiles). Les réglages sont écrits dans `deploy/swarm/mam.env` et `deploy/swarm/local.override.env`.
 
+Autres réglages, dans `deploy/swarm/production.env` :
+
+| Variable | Rôle |
+|---|---|
+| `API_REPLICAS`, `INDEXER_REPLICAS`, `TRANSCODER_REPLICAS` | nombre d'exemplaires de chaque service (2 dans l'exemple) |
+| `API_CPUS` | processeurs que chaque exemplaire de l'API peut prendre |
+| `MAM_REGISTRY` | registre d'images joignable par toutes les machines ; vide : images copiées sur le worker |
+| `MAM_STORAGE_ROOT` | dossier des montages SMB / NFS, le même sur chaque machine (`/srv/mam/storages`) |
+| `MAM_HOST_IPS` | adresses IP par lesquelles ouvrir Theia, inscrites dans le certificat auto-signé |
+
 ## Production en HTTPS
 
 ```bash
