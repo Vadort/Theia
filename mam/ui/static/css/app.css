@@ -1408,6 +1408,7 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-node-state { font-size: .68rem; padding: 0 .35rem; }
 .wf-node-body { padding: .4rem .75rem; font-size: .78rem; color: var(--muted); overflow-wrap: anywhere; }
 .wf-node-error { padding: .3rem .75rem; font-size: .76rem; color: var(--err); }
+.wf-node-note { padding: 0 .75rem .4rem; font-size: .74rem; color: var(--warn); }
 .wf-node-invalid { border-color: var(--err); }
 .wf-node-live { display: flex; flex-wrap: wrap; gap: .25rem; padding: 0 .6rem .5rem; }
 .wf-node-live:empty { display: none; }

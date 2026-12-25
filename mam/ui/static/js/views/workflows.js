@@ -14,6 +14,7 @@ import { canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { startPolling } from '../polling.js';
 import { selection } from '../selection.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
+import { followProduced, ignoredWork } from '../workflow-source.js';
 
 const REFRESH_MS = 2500;
 const JOBS_KEY = 'theia.workflows.jobs';
@@ -103,7 +104,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     case 'send.to': {
       if (!p.storage_id) return 'destination à choisir';
       const name = storages.find((s) => s.id === p.storage_id)?.name || 'stockage de playout';
-      return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}${p.pad === false ? ' · sans PAD' : ' · PAD'}`;
+      return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}${p.source === 'last' ? ' · dernier fichier produit' : ' · original'}${p.pad === false ? ' · sans PAD' : ' · PAD'}`;
     }
     case 'media.transcode': {
       if (p.profile && p.profile !== 'custom') return choice('profile', p.profile);
@@ -539,9 +540,14 @@ export async function render({ api, state, params, main, signal }) {
     }
     const graph = editing ? editing.draft.graph : structuredClone(wf.graph);
     shownRunSteps = 'null';
-    canvas = createCanvas({ graph, bricks, editable: Boolean(editing), summary,
+    canvas = createCanvas({ graph, bricks, editable: Boolean(editing), summary, note: (n) => (ignoredWork(graph, bricks, n) ? 'Repart de l’original' : null),
       onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; selectedMany = sel?.type === 'nodes' ? sel.ids : null; drawInspector(); if (!editing) loadLive().catch(() => {}); },
-      onChange: () => { dirty = true; if (selectedNode) drawInspector(); } });
+      onChange: (what, id) => {
+        dirty = true;
+        if (id && (what === 'link' || what === 'add') && followProduced(canvas.graph, bricks, id)) announce('Fichier de la brique : le dernier produit par le workflow.');
+        if (what === 'link' || what === 'add' || what === 'remove') canvas.redraw();
+        if (selectedNode) drawInspector();
+      } });
     replace(stageBody, canvas.el);
     requestAnimationFrame(() => canvas?.fit());
   };
@@ -830,7 +836,10 @@ export async function render({ api, state, params, main, signal }) {
         catalog.bricks.filter((x) => x.kind === 'trigger').map((x) => h('option', { value: x.key, selected: x.key === n.brick }, x.label)))) : null;
     return [h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
       errs.brick ? h('p', { class: 'form-msg form-msg-error' }, errs.brick) : null,
-      triggerSwitch, fieldsFor,
+      triggerSwitch,
+      ((work) => (work ? h('div', { class: 'form-msg form-msg-info' }, h('p', {}, `Cette brique repart de l’original : le résultat de « ${bricks[work.brick]?.label || work.brick} » n’est pas utilisé.`),
+        h('button', { type: 'button', class: 'btn btn-small', onclick: () => { n.params.source = 'last'; dirty = true; canvas.redraw(); drawInspector(); } }, 'Prendre le dernier fichier produit')) : null))(ignoredWork(graph, bricks, n)),
+      fieldsFor,
       n.brick === 'webhook.receive' ? (editing.wf?.webhook_url && editing.wf.trigger?.brick === 'webhook.receive' ? webhookBox(editing.wf)
         : h('p', { class: 'help wf-webhook' }, icon('link'), ' L’adresse à appeler apparaît ici dès que le workflow est enregistré.')) : null,
       b?.kind === 'action' ? flowPanel(n, b, errs) : null, outs.length ? h('h3', {}, 'Liens') : null, linksBox,

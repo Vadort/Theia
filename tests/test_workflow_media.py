@@ -588,6 +588,39 @@ def test_send_to_without_pad_and_uncheck_bool(media_world):
         assert st.output["unchecked"] == "pad" and "PAD" in st.output["message"]
 
 
+def test_send_to_takes_the_last_produced_file(media_world):
+    """« Fichier à envoyer » : le résultat des briques d'avant ; l'original sans fichier produit, ou si le réglage est absent."""
+    from mam.models import PLAYOUT_TAG, SendJob
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)
+    with Session() as s:
+        s.get(Storage, sid).tags = [PLAYOUT_TAG]
+        grant(s, ids["alice"], "assets.send")
+        s.commit()
+    p = {"storage_id": str(sid)}
+    bad = graph_body(ids, [node("s", "send.to", source="proxy", **p)], [link("t", "s")])
+    assert client.post("/workflows", headers=h["alice"], json=bad).status_code == 422
+    g = graph_body(ids, [node("s0", "send.to", source="last", storage_subdir="avant", **p), node("tr", "media.transcode", container="mp4"),
+                         node("s1", "send.to", source="last", storage_subdir="apres", **p),
+                         node("s2", "send.to", source="last", pad=False, storage_subdir="tel-quel", **p), node("s3", "send.to", storage_subdir="ancien", **p)],
+                   [link("t", "s0"), link("s0", "tr"), link("tr", "s1"), link("s1", "s2"), link("s2", "s3")])
+    r = client.post("/workflows", headers=h["alice"], json=g)
+    assert r.status_code == 201, r.text
+    assert {n["id"]: n["params"]["source"] for n in r.json()["graph"]["nodes"] if n["brick"] == "send.to"} == {
+        "s0": "last", "s1": "last", "s2": "last", "s3": "original"}
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIGINAL", "video/mp4")
+    index(Session, a)
+    work(Session, runner())
+    with Session() as s:
+        jobs = {j.storage_subdir: j for j in s.scalars(select(SendJob))}
+        made = s.scalars(select(WorkflowStep).where(WorkflowStep.brick == "media.transcode")).one().output["file"]["key"]
+        assert jobs["avant"].source_file is None and jobs["ancien"].source_file is None
+        assert jobs["apres"].source_file["key"] == made and jobs["apres"].kind == "pad"
+        assert jobs["tel-quel"].source_file["key"] == made and jobs["tel-quel"].filename.endswith(".mp4") and "tel quel" in jobs["tel-quel"].detail
+
+
 def test_retention_covers_all_workflow_files_and_media_jobs(media_world, monkeypatch):
     """Même rétention que les autres jobs : fichiers de toutes les briques (rewrap, slate, transcription, sidecar)
     supprimés après JOBS_RETENTION_DAYS, puis lignes des travaux média purgées avec l'exécution ; jamais un fichier

@@ -41,7 +41,7 @@ from mam.projects import not_sendable
 from mam.permissions import Right, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
-from mam.send import ACTIVE, default_filename, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
+from mam.send import ACTIVE, default_filename, file_plan, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
 from mam.storages.spec import SpecError, validate_subdir
 
 log = logging.getLogger(__name__)
@@ -143,7 +143,7 @@ def _out(db: Session, job: SendJob, rights=None) -> SendOut:
     asset = db.get(Asset, job.asset_id)
     can_force, force_info = False, None
     if job.status == "failed" and (job.kind or "pad") == "pad" and asset is not None:
-        plan = pivot_plan(db, asset, clip=job.clip_in is not None)
+        plan = file_plan(job.source_file) if job.source_file else pivot_plan(db, asset, clip=job.clip_in is not None)
         # subclip sans format pivot configuré : rien à livrer « quand même » (jamais l'original entier)
         can_force = storage is not None and storage.is_playout and not (job.clip_in is not None and plan["mode"] == "original")
         force_info = plan["label"]
@@ -460,7 +460,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     if job.status != "failed" or (job.kind or "pad") != "pad":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed",
                             "message": "« Envoyer quand même » s'applique à un envoi PAD en échec"})
-    pivot = pivot_plan(db, asset, clip=job.clip_in is not None)
+    pivot = file_plan(job.source_file) if job.source_file else pivot_plan(db, asset, clip=job.clip_in is not None)
     if job.clip_in is not None and pivot["mode"] == "original":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "no_pivot", "message": "aucun format pivot configuré : un "
                             "subclip ne peut être livré qu'au profil PAD (jamais l'original entier)"})
@@ -473,7 +473,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     forced = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=job.storage_subdir, filename=filename,
                      overwrite=body.overwrite, status="pending", kind="pivot", forced_from=job.id, created_by=principal.user.id,
                      detail=f"en attente : {pivot['label']}", subclip_id=job.subclip_id, clip_in=job.clip_in,
-                     clip_out=job.clip_out, clip_title=job.clip_title)
+                     clip_out=job.clip_out, clip_title=job.clip_title, source_file=job.source_file)
     db.add(forced)
     db.commit()
     audit_event(db, "asset_send_forced_pivot", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),

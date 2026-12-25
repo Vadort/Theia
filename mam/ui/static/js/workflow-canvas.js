@@ -122,7 +122,7 @@ export function planMoves(moves, arrivals, now) {
   });
 }
 
-export function createCanvas({ graph, bricks, editable, summary, onSelect = () => {}, onChange = () => {} }) {
+export function createCanvas({ graph, bricks, editable, summary, note = () => null, onSelect = () => {}, onChange = () => {} }) {
   const outputs = (n) => nodeOutputs(bricks[n.brick], n);
   const isTrigger = (id) => bricks[graph.nodes.find((n) => n.id === id)?.brick]?.kind === 'trigger';
   let pan = { x: 40, y: 30 };
@@ -198,6 +198,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       st ? h('span', { class: `badge badge-${st} wf-node-state` }, LIVE_STATE[st] || st) : null),
     summary(n) ? h('div', { class: 'wf-node-body' }, summary(n)) : null,
     err ? h('div', { class: 'wf-node-error' }, err) : null,
+    note(n) ? h('div', { class: 'wf-node-note' }, note(n)) : null,
     h('div', { class: 'wf-node-live', 'aria-live': 'off' }),
     b?.kind !== 'trigger' ? h('span', { class: 'wf-port wf-port-in', 'data-port': 'in', title: 'Entrée' }) : null,
     outs.map((o, i) => {
@@ -437,7 +438,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       if (to && canLink(graph, d.from.id, d.port, to, isTrigger)) {
         graph.edges.push({ from: d.from.id, port: d.port, to });
         drawEdges();
-        onChange('link');
+        onChange('link', to);
       }
     } else if (d.kind === 'node' && d.moved) {
       onChange('move');
@@ -516,7 +517,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     picked = new Set([n.id]);
     draw();
     onSelect(selected);
-    onChange('add');
+    onChange('add', n.id);
     nodeEls.get(n.id)?.focus({ preventScroll: true });
     return n;
   };
@@ -547,7 +548,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       if (!canLink(graph, from, port, to, isTrigger)) return false;
       graph.edges.push({ from, port, to });
       drawEdges();
-      onChange('link');
+      onChange('link', to);
       return true;
     },
     canLink: (from, port, to) => canLink(graph, from, port, to, isTrigger),

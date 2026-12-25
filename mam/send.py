@@ -113,6 +113,12 @@ def pivot_plan(db: Session, asset: Asset, clip: bool = False) -> dict:
             "label": f"format pivot {prof.label} (produit pendant l'envoi)", "profile": prof.id}
 
 
+def file_plan(f: dict) -> dict:
+    """Fichier produit par un workflow, envoyé sans PAD : tel quel, il est déjà au format voulu."""
+    return {"mode": "original", "key": f["key"], "size": f.get("size") or 0, "extension": f.get("ext") or "bin",
+            "label": "fichier produit par le workflow, tel quel", "profile": None}
+
+
 def describe_delivery() -> dict:
     """Ce que produit un envoi (affiché avant l'envoi ; la conformité réelle est vérifiée pendant l'envoi)."""
     return {"profile": pad.PROFILE_ID, "label": pad.PROFILE_LABEL, "extension": "mxf",
@@ -470,7 +476,7 @@ class Sender:
         with self.session() as db:
             job = db.get(SendJob, job_id)
             job.progress, job.bytes_done = 100, size
-            what = "format pivot livré, " if job.kind == "pivot" else ""
+            what = "" if job.kind != "pivot" else "fichier du workflow livré, " if job.source_file else "format pivot livré, "
             self._finish(db, job, "done", f"terminé : {what}fichier présent sur « {published['storage']} » › {published['path']} "
                                           f"({size / 1024 ** 2:.1f} Mo, vérifié)")
         log.info("média livré au playout : fichier conforme présent à destination", extra={
@@ -502,7 +508,11 @@ class Sender:
             key, size, src_name, duration = asset.storage_key, asset.size_bytes, asset.filename, asset.duration_seconds or 0
             storage_id, kind = storage.id, job.kind or "pad"
             clip = (job.clip_in, job.clip_out) if job.clip_in is not None and job.clip_out is not None else None
-            pivot = pivot_plan(db, asset, clip=clip is not None) if kind == "pivot" else None
+            made = job.source_file                                 # déjà le segment seul si le workflow porte sur un subclip
+            if made:
+                key, size, src_name, clip = made["key"], made.get("size") or 0, made.get("name") or asset.filename, None
+                duration = made.get("duration") or duration
+            pivot = (file_plan(made) if made else pivot_plan(db, asset, clip=clip is not None)) if kind == "pivot" else None
             if pivot is not None and pivot["mode"] == "copy":
                 key, size = pivot["key"], pivot["size"]
             if clip and pivot is not None and pivot["mode"] == "original":
@@ -550,6 +560,8 @@ class Sender:
                 raise Fail(f"espace insuffisant sur « {name} » : environ {need / 1024 ** 3:.1f} Go nécessaires pendant "
                            f"l'envoi (source, flux intermédiaires et fichier final), {free / 1024 ** 3:.1f} Go libres")
             try:
+                if made and not self._available(key):
+                    raise Fail("le fichier produit par le workflow n'est plus dans Theia (job supprimé ou trop ancien) : relancez le workflow")
                 if kind != "pivot":
                     candidate = self._produce(job_id, work, key, size, src_name, clip)
                 elif pivot["mode"] == "produce":
@@ -579,6 +591,15 @@ class Sender:
         finally:
             shutil.rmtree(work, ignore_errors=True)        # jamais de fichier temporaire laissé sur le stockage
         return published
+
+    def _available(self, key: str) -> bool:
+        try:
+            self.storage.size(key)
+        except ObjectNotFound:
+            return False
+        except StorageError as exc:
+            raise Retry(f"lecture du fichier produit impossible : {exc}") from None
+        return True
 
     def _copy_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, pivot: dict) -> str:
         """« Envoyer quand même » : copie du format pivot déjà produit, ou de l'original quand aucun pivot ne s'applique."""

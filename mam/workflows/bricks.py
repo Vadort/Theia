@@ -509,10 +509,15 @@ def _validate_send(db: Session, principal: Principal, params: dict) -> dict:
     subtitles = params.get("subtitles") or "none"
     if subtitles not in SEND_SUBTITLES:
         raise BrickInvalid({"subtitles": "choix inconnu"})
+    source = params.get("source") or "original"            # absent (import, API d'avant) : l'original, comme avant
+    if source not in SEND_SOURCES:
+        raise BrickInvalid({"source": "choix inconnu"})
     pad = bool(params.get("pad", True))
-    return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
+    return {"storage_id": str(params["storage_id"]), "source": source, "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
             "pad": pad, "sidecar": sidecar, "subtitles": subtitles, "report": report if pad else "none"}
 
+
+SEND_SOURCES = {"last": "Le dernier fichier produit par le workflow, sinon l'original", "original": "L'original"}
 
 SEND_REPORTS = {"none": "Non", "pdf": "PDF (même nom, _rapport.pdf)", "html": "HTML (même nom, _rapport.html)"}
 
@@ -558,7 +563,8 @@ def _run_send(ctx: StepContext) -> dict:
     from mam.api.deps import has_capability
     from mam.api.send_routes import _check_name, _target
     from mam.models import SendJob
-    from mam.send import default_filename, describe_delivery, pivot_plan, validate_filename
+    from mam.send import default_filename, describe_delivery, file_plan, pivot_plan, validate_filename
+    from mam.workflows.media_bricks import produced_media
     asset = _require_asset(ctx)
     pad = ctx.params.get("pad", True)
     if (ctx.output or {}).get("media_job"):             # sidecar / rapport en cours de dépôt (2e passage)
@@ -579,12 +585,14 @@ def _run_send(ctx: StepContext) -> dict:
         if not subs:
             raise BrickError("aucun sous-titre dans le format demandé avant ce Send to : placez une brique « Transcription » ou "
                              "« Sous-titres » avant")
+    # Fichier des briques d'avant (transcodé, incrusté…) ; sur un subclip, c'est déjà le segment seul.
+    made = produced_media(ctx) if ctx.params.get("source") == "last" else None
     try:
         storage = _target(ctx.db, ctx.principal, uuid.UUID(ctx.params["storage_id"]))
         # Sans PAD (contrôle qualité fait par une brique « Contrôle qualité ») : comme « Envoyer quand même », format
         # pivot déjà produit, ou produit pendant l'envoi, ou original tel quel ; ni transcodage PAD ni contrôle PAD.
-        plan = None if pad else pivot_plan(ctx.db, asset, clip=bool(ctx.clip))
-        if ctx.clip and plan is not None and plan["mode"] == "original":
+        plan = None if pad else file_plan(made) if made else pivot_plan(ctx.db, asset, clip=bool(ctx.clip))
+        if ctx.clip and not made and plan is not None and plan["mode"] == "original":
             raise BrickError("subclip sans PAD : aucun format pivot configuré (jamais l'original entier pour un subclip)")
         title = ctx.clip["title"] if ctx.clip and ctx.clip.get("title") else asset.title
         filename = validate_filename(default_filename(title, plan["extension"] if plan else describe_delivery()["extension"]))
@@ -597,14 +605,16 @@ def _run_send(ctx: StepContext) -> dict:
         raise BrickError(f"Send to refusé : {message}") from None
     job = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=ctx.params.get("storage_subdir"), filename=filename,
                   overwrite=ctx.params.get("overwrite", False), status="pending", created_by=ctx.principal.user.id,
-                  kind="pad" if pad else "pivot", detail="en attente" if pad else f"en attente : {plan['label']}")
-    if ctx.clip:
+                  source_file=made, kind="pad" if pad else "pivot", detail="en attente" if pad else f"en attente : {plan['label']}")
+    if ctx.clip and made:
+        job.clip_title, job.subclip_id = ctx.clip.get("title"), uuid.UUID(ctx.clip["id"]) if ctx.clip.get("id") else None
+    elif ctx.clip:
         # Exécution sur un subclip : seul le segment est livré (même traitement que le Send to d'un subclip).
         job.clip_in, job.clip_out, job.clip_title = ctx.clip["tc_in"], ctx.clip["tc_out"], ctx.clip.get("title")
         job.subclip_id = uuid.UUID(ctx.clip["id"]) if ctx.clip.get("id") else None
     ctx.db.add(job)
     ctx.db.flush()
-    out = {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
+    out = {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad, "sent_file": made.get("name") if made else asset.filename,
            **({} if pad else {"delivery": plan["label"]})}
     # Fichiers à côté du média, du même nom (fichier temporaire puis nom final, par le service transcoder, en un seul
     # travail) : sous-titres ; sidecar de métadonnées ; rapport du workflow (avec le PAD seulement). Un nom déjà pris : remplacé
@@ -1337,14 +1347,15 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                          (Param("folder_id", "folder", "Dossier cible", required=True),)),
                    _validate_move, _run_move),
     "send.to": (Brick("send.to", "action", "Send to",
-                      "Envoie le média vers un stockage de playout, comme le bouton Send to de la fiche ; le transcodage se "
+                      "Envoie le fichier des briques d'avant, ou l'original, vers un stockage de playout ; le transcodage se "
                       "fait sur le worker. Avec le PAD : livraison au profil PAD, conformité vérifiée. Sans le PAD (contrôle "
-                      "fait par une brique « Contrôle qualité ») : format pivot ou original tel quel, sans contrôle PAD.",
+                      "fait par une brique « Contrôle qualité ») : fichier tel quel ou format pivot, sans contrôle PAD.",
                       "send", "Médias",
                       (Param("storage_id", "storage", "Destination", required=True),
+                       Param("source", "choice", "Fichier à envoyer", default="last", choices=SEND_SOURCES),
                        Param("pad", "bool", "Faire le PAD (transcodage et contrôle de conformité)", default=True,
-                             help="Décoché : livre le format pivot (ou l'original tel quel) sans contrôle PAD, comme "
-                                  "« Envoyer quand même »."),
+                             help="Décoché : livre le fichier produit tel quel ; pour l'original, le format pivot s'il y en a un. "
+                                  "Sans contrôle PAD, comme « Envoyer quand même »."),
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
                        Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False),
                        Param("subtitles", "choice", "Sous-titres à côté", default="none", choices=SEND_SUBTITLES,

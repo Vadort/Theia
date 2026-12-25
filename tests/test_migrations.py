@@ -182,6 +182,20 @@ def _head(engine):
         return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
 
 
+def test_0061_existing_send_to_bricks_keep_sending_the_original(alembic_cfg):
+    import json
+    command.upgrade(alembic_cfg, "0060")
+    engine = create_engine(URL)
+    graph = {"nodes": [{"id": "t", "brick": "manual", "params": {}}, {"id": "s", "brick": "send.to", "params": {"pad": True}}], "edges": []}
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO workflows (id, name, trigger, graph) VALUES (gen_random_uuid(), 'w', '{}', :g)"), {"g": json.dumps(graph)})
+    command.upgrade(alembic_cfg, "head")
+    with engine.connect() as conn:
+        nodes = conn.execute(text("SELECT graph FROM workflows")).scalar()["nodes"]
+        assert nodes[1]["params"] == {"pad": True, "source": "original"} and nodes[0]["params"] == {}
+    engine.dispose()
+
+
 def test_concurrent_upgrades_from_several_api_copies(alembic_cfg):
     """Plusieurs copies de l'API démarrées ensemble (Swarm --replicas) : une seule migre, toutes réussissent."""
     from alembic.script import ScriptDirectory

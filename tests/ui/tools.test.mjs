@@ -38,8 +38,8 @@ test('workflows : résumé des briques, durées, erreurs par brique', async () =
   assert.equal(brickSummary(ready, { folder_id: 'f1', include_subfolders: false }, { folderLabel }), 'Rushes · Tous les médias');
   assert.equal(brickSummary({ key: 'asset.move' }, { folder_id: 'f2' }, { folderLabel }), 'vers Prêts');
   assert.equal(brickSummary({ key: 'metadata.set' }, { fields: { programme: 'J', zz: 1 } }, { fieldDefs: [{ key: 'programme', label: 'Programme' }] }), 'Programme, zz');
-  assert.equal(brickSummary({ key: 'send.to' }, { storage_id: 's', storage_subdir: 'JT', overwrite: true }, { storages: [{ id: 's', name: 'Playout' }] }), 'Playout / JT (remplace) · PAD');
-  assert.equal(brickSummary({ key: 'send.to' }, { storage_id: 's', pad: false }, { storages: [{ id: 's', name: 'Playout' }] }), 'Playout · sans PAD');
+  assert.equal(brickSummary({ key: 'send.to' }, { storage_id: 's', storage_subdir: 'JT', overwrite: true }, { storages: [{ id: 's', name: 'Playout' }] }), 'Playout / JT (remplace) · original · PAD');
+  assert.equal(brickSummary({ key: 'send.to' }, { storage_id: 's', pad: false, source: 'last' }, { storages: [{ id: 's', name: 'Playout' }] }), 'Playout · dernier fichier produit · sans PAD');
   assert.equal(brickSummary({ key: 'asset.copy' }, { target: 'storage', storage_id: 'n', subdir: 'copies' }, { copyStorages: [{ id: 'n', name: 'NAS' }] }), 'NAS / copies');
   assert.equal(brickSummary({ key: 'tags.remove' }, { uncheck_field: 'pad' }, { fieldDefs: [{ key: 'pad', label: 'PAD' }] }), 'décoche PAD');
   assert.equal(brickSummary({ key: 'wait' }, { seconds: 120 }), '2 min');

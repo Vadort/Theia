@@ -31,6 +31,11 @@ class Store:
     def __init__(self, objects=None, fail_after: int | None = None):
         self.objects, self.fail_after = dict(objects or {}), fail_after
 
+    def size(self, key):
+        if key not in self.objects:
+            raise ObjectNotFound(key)
+        return len(self.objects[key])
+
     def download(self, key, fileobj):
         if key not in self.objects:
             raise ObjectNotFound(key)
@@ -736,3 +741,37 @@ def test_active_jobs_counts_only_what_needs_attention_and_is_readable(env):
     out.pop("workflows", None)
     assert out == {"failed": 1, "processing": 0, "pending": 0}
     assert client.get("/jobs/active").status_code == 401
+
+
+def _produced(Session, ids, kind, **kw):
+    with Session() as s:
+        j = SendJob(asset_id=ids["asset"], storage_id=ids["ply"], filename=kw.pop("filename", "livre.mxf"), status="pending", kind=kind,
+                    source_file={"key": "workflow/r/f.mp4", "size": 7, "name": "f.mp4", "ext": "mp4", "duration": 60.0, "label": "Incrustation"}, **kw)
+        s.add(j)
+        s.commit()
+        return str(j.id)
+
+
+def test_file_produced_by_a_workflow_is_sent_instead_of_the_original(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    store = Store({"originals/jt": ORIGINAL, "workflow/r/f.mp4": b"INCRUST"})
+    plain = _produced(Session, ids, "pivot", filename="livre.mp4")                # sans PAD : tel quel, même avec un format pivot réglé
+    sender(Session, queue, root, store=store).run_once()
+    j = job(Session, plain)
+    assert j.status == "done" and "fichier du workflow livré" in j.detail and ply_file(root, ids, "livre.mp4").read_bytes() == b"INCRUST"
+    pad_id = _produced(Session, ids, "pad")
+    sender(Session, queue, root, store=store).run_once()                          # avec PAD : ce fichier est contrôlé puis livré
+    assert job(Session, pad_id).status == "done" and ply_file(root, ids, "livre.mxf").read_bytes() == b"INCRUST"
+
+
+def test_produced_file_already_purged_fails_clearly_and_is_kept_while_sending(env):
+    from mam.storage_refs import still_used
+    client, Session, queue, folders, login, login_op, root, ids = env
+    sid = _produced(Session, ids, "pad")
+    with Session() as s:
+        assert still_used(s, ["workflow/r/f.mp4", "workflow/r/autre.mp4"]) == {"workflow/r/f.mp4"}
+    sender(Session, queue, root).run_once()
+    assert job(Session, sid).status == "failed" and "relancez le workflow" in job(Session, sid).error
+    assert not ply_file(root, ids, "livre.mxf").exists()                          # jamais l'original à la place
+    with Session() as s:
+        assert still_used(s, ["workflow/r/f.mp4"]) == set()

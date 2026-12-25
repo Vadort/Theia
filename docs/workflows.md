@@ -99,6 +99,9 @@ Elles sont rangées ici comme dans la palette. Les valeurs entre parenthèses so
 **Quel fichier ?** Beaucoup de briques demandent un fichier : **l'original**, **le proxy** ou **le dernier fichier produit** par le workflow. Si le
 proxy n'est pas encore prêt, l'étape **attend**, 12 h au plus ; s'il a échoué, elle échoue avec la raison.
 
+Une brique reliée après un traitement prend d'elle-même **le dernier fichier produit**. Si elle est réglée sur l'original, l'éditeur affiche
+« Repart de l'original » : le résultat des briques d'avant n'est alors pas utilisé.
+
 ### Déclencheurs
 
 | Brique | Démarre… |
@@ -339,7 +342,7 @@ brique : pour un autre workflow, les recopier. Le profil PAD de **Send to** (CST
 
 | Brique | Ce qu'elle fait |
 |---|---|
-| **Send to** | livre au playout, au profil PAD ou sans contrôle ([ingest.md](ingest.md#send-to-envoi-vers-le-playout)) ; options : métadonnées, sous-titres et rapport à côté |
+| **Send to** | livre au playout le **dernier fichier produit** (l'original s'il n'y en a pas) ou l'original, au choix, au profil PAD ou sans contrôle ([ingest.md](ingest.md#send-to-envoi-vers-le-playout)) ; options : métadonnées, sous-titres et rapport à côté |
 | **Déposer sur un stockage** | copie un fichier sur un stockage SMB/NFS en écriture. **Il n'est pas indexé** : pour cela, Créer un asset ou Copie physique |
 | [**Livrer (SFTP / FTP / S3)**](#livrer-archiver-restaurer) | envoie un fichier vers une destination distante |
 | [**Envoyer vers TAMS** / **Importer depuis TAMS**](#tams) | échange avec un autre serveur TAMS |

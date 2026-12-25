@@ -783,6 +783,8 @@ class SendJob(Base):
     clip_in: Mapped[float | None] = mapped_column(Float)
     clip_out: Mapped[float | None] = mapped_column(Float)
     clip_title: Mapped[str | None] = mapped_column(String(255))
+    # Fichier produit par un workflow, livré à la place de l'original : {key, size, name, ext, duration, label}.
+    source_file: Mapped[dict | None] = mapped_column(JSON)
     forced_from: Mapped[uuid.UUID | None] = mapped_column()        # envoi en échec à l'origine d'un envoi « pivot »
     mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode | pivot
     qc: Mapped[dict | None] = mapped_column(JSON)                  # rapport de conformité (mam.pad.report)

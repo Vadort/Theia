@@ -6,12 +6,15 @@ from sqlalchemy.orm import Session
 
 
 def still_used(db: Session, keys) -> set[str]:
-    """Clés encore désignées par un asset, une version ou un dérivé."""
-    from mam.models import Asset, AssetVersion, Derivative
+    """Clés encore désignées par un asset, une version, un dérivé ou un envoi « Send to » pas encore terminé."""
+    from mam.models import Asset, AssetVersion, Derivative, SendJob
     keys = [k for k in set(keys) if k]
     if not keys:
         return set()
     used: set[str] = set()
+    if any(k.startswith("workflow/") for k in keys):
+        sending = db.scalars(select(SendJob.source_file).where(SendJob.status.in_(("pending", "processing")), SendJob.source_file.is_not(None)))
+        used.update({(f or {}).get("key") for f in sending} & set(keys))
     for i in range(0, len(keys), 500):
         part = keys[i:i + 500]
         used.update(db.scalars(select(Asset.storage_key).where(Asset.storage_key.in_(part))))

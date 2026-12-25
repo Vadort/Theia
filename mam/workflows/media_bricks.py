@@ -269,6 +269,16 @@ def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict
     raise BrickError("aucun fichier produit avant cette brique : placez un « Transcoder » avant, ou choisissez l'original")
 
 
+def produced_media(ctx: StepContext) -> dict | None:
+    """Dernier fichier audio ou vidéo produit par les briques déjà faites, ou None."""
+    for step in ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id), WorkflowStep.status == "succeeded")
+                               .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.position.desc())):
+        f = (step.output or {}).get("file")
+        if isinstance(f, dict) and f.get("key") and (f.get("ext") or "").lower() not in NON_MEDIA_EXTS:
+            return {k: f.get(k) for k in ("key", "size", "name", "ext", "duration", "label")}
+    return None
+
+
 def safe_name(text: str, ext: str | None) -> str:
     base = unicodedata.normalize("NFC", text or "").strip()
     base = NAME_BAD.sub("_", base).strip(" ._") or "media"
