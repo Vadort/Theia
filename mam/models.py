@@ -1358,3 +1358,8 @@ class MosPlaceholder(Base):
     created_by: Mapped[str | None] = mapped_column(String(128))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Suivi des subclips (l'original d'un enfant est celui de son parent) : enregistré dans tout processus qui charge les modèles. Le service
+# `workflow` ne chargeait pas ce module : un média archivé par un workflow laissait ses subclips croire l'original présent.
+import mam.subclips  # noqa: E402,F401
