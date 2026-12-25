@@ -73,6 +73,24 @@ def test_unreadable_criteria_are_explained(bad, message):
         parse_where(bad, DEFS)
 
 
+def test_project_and_mxf_types(ctx):
+    """« Projet » : Premiere, After Effects et Resolve, sans les PDF ni les MXF ; un MXF est une vidéo."""
+    from mam.mediatypes import mime_for
+    with ctx[2]() as s:
+        fill(s)
+        s.add_all([_asset(n, streams={}, mime=mime_for(f"x.{n}")) for n in ("prproj", "aep", "aepx", "drp", "mxf")])
+        s.commit()
+
+        def got(where):
+            return {a.title for a in sql_search(s, SearchParams(where=parse_where(where, DEFS)), None)[0]}
+        assert got("type:is:project") == {"prproj", "aep", "aepx", "drp"}
+        assert got("type:is:video") == {"JT été", "uhd", "extrait", "mxf"}
+        assert got("type:not:project;type:not:video") == {"son", "vide"}
+        assert {a.title for a in sql_search(s, SearchParams(type="project"), None)[0]} == {"prproj", "aep", "aepx", "drp"}
+    assert es_filters(parse_where("type:is:project", DEFS)) == [{"terms": {"mime_type": [
+        "application/x-premiere-project", "application/x-aftereffects-project", "application/x-davinci-resolve-project"]}}]
+
+
 def test_elasticsearch_clauses():
     def es(where):
         return es_filters(parse_where(where, DEFS))

@@ -92,7 +92,7 @@ corrigé s'il est faux. Un média illisible passe en échec ; un autre fichier e
 |---|---|
 | `q` | texte dans le titre, le nom de fichier et les métadonnées, ou **ID** du média |
 | `title`, `filename` | même recherche, limitée au titre ou au nom de fichier |
-| `type` | type exact (`video/mp4`), famille (`video`) ou `subclip` |
+| `type` | type exact (`video/mp4`), famille (`video`, MXF compris), `subclip` ou `project` (Premiere Pro, After Effects, Resolve) |
 | `status` | `pending`, `processing`, `indexed` ou `failed` |
 | `folder_id` | un seul dossier, sans ses sous-dossiers |
 | `tag`, `programme`, `author`, `location` | champs descriptifs |

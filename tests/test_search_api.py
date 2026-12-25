@@ -158,7 +158,8 @@ def test_build_es_query_filters_and_sort():
     assert whole["multi_match"]["fields"] == ["title^3", "filename", *META_WORD_FIELDS] and whole["multi_match"]["operator"] == "and"
     # bonus « le nom commence par », sur le texte normalisé (minuscules, sans accents)
     assert {"prefix": {"title.sort": {"value": "interview ete", "boost": 10.0}}} in body["query"]["bool"]["should"]
-    assert {"term": {"media_type": "video"}} in filters and {"term": {"status": "indexed"}} in filters
+    assert {"bool": {"should": [{"term": {"media_type": "video"}}, {"term": {"mime_type": "application/mxf"}}],
+                     "minimum_should_match": 1}} in filters and {"term": {"status": "indexed"}} in filters
     assert {"term": {"folder_id": str(folder)}} in filters
     assert body["sort"][0] == "_score" and body["sort"][-1] == {"id": "asc"}
     assert (body["from_"], body["size"]) == (20, 10)

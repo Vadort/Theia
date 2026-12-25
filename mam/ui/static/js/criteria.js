@@ -7,7 +7,7 @@ import { formatBytes, formatClock } from './format.js';
 import { translate } from './i18n.js';
 import { icon } from './icons.js';
 
-export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['subclip', 'Subclip'], ['application', 'Document']];
+export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['subclip', 'Subclip'], ['project', 'Projet']];
 export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
 const RESOLUTIONS = [['576', 'SD (576 lignes)'], ['720', 'HD (720 lignes)'], ['1080', 'Full HD (1080 lignes)'], ['2160', 'UHD 4K (2160 lignes)'], ['4320', '8K (4320 lignes)']];
 const IS = [['is', 'est'], ['not', 'n’est pas']];

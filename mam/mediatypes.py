@@ -38,6 +38,8 @@ EXTRA_TYPES = {
     "cube": "application/x-lut", "3dl": "application/x-lut", "cdl": "application/x-cdl",
     "fcpxml": "application/x-fcpxml", "otio": "application/x-otio+json", "edl": "text/x-edl",
 }
+PROJECT_TYPES = tuple(dict.fromkeys(EXTRA_TYPES[ext] for ext in ("prproj", "aep", "drp")))    # Premiere Pro, After Effects, Resolve
+MXF_TYPE = "application/mxf"                           # vidéo, malgré la famille « application » de son type officiel
 # Conteneur détecté par ffprobe (premier nom de format_name) → type, si l'extension ne dit rien d'utile.
 FORMAT_TYPES = {
     "mov": "video/quicktime", "matroska": "video/x-matroska", "avi": "video/x-msvideo", "mxf": "application/mxf",

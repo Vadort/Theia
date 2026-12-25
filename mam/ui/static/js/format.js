@@ -45,7 +45,7 @@ export const KIND_LABELS = { thumbnail: 'Vignette', proxy: 'Proxy vidéo', pivot
 export const MEDIA_TYPE_LABELS = { video: 'Vidéo', audio: 'Audio', image: 'Image', application: 'Document', text: 'Texte' };
 const PROJECT_TYPES = { 'application/x-premiere-project': 'Premiere Pro', 'application/x-aftereffects-project': 'After Effects',
   'application/x-davinci-resolve-project': 'DaVinci Resolve' };
-export const mediaTypeLabel = (mime) => PROJECT_TYPES[mime] || MEDIA_TYPE_LABELS[(mime || '').split('/')[0]] || 'Autre';
+export const mediaTypeLabel = (mime) => PROJECT_TYPES[mime] || (mime === 'application/mxf' && 'Vidéo') || MEDIA_TYPE_LABELS[(mime || '').split('/')[0]] || 'Autre';
 
 // Trois niveaux d'accès : Interdit (none), Lecture seule (reader), Modification (editor).
 // Rôles avancés : dépôt seul (contributor), gestion du dossier (manager).

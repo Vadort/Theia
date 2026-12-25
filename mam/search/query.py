@@ -43,6 +43,7 @@ from datetime import date
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from mam.mediatypes import MXF_TYPE, PROJECT_TYPES
 from mam.models import ASSET_CODE_RE, Asset, AssetStatus
 from mam.permissions import in_folders
 from mam.search.criteria import Criterion, es_filters, sql_conditions
@@ -144,7 +145,11 @@ ES_FIELD_FOR = {"tags": "tags", "programme": "programme.keyword", "author": "aut
 
 
 def type_clause(t: str) -> dict:
-    """Type exact (« video/mp4 »), famille (« video ») ou « subclip »."""
+    """Type exact (« video/mp4 »), famille (« video », MXF compris), « subclip » ou « project » (Premiere Pro, After Effects, Resolve)."""
+    if t == "project":
+        return {"terms": {"mime_type": list(PROJECT_TYPES)}}
+    if t == "video":
+        return {"bool": {"should": [{"term": {"media_type": "video"}}, {"term": {"mime_type": MXF_TYPE}}], "minimum_should_match": 1}}
     return {"term": {"mime_type": t}} if "/" in t else {"term": {"media_type": t}}
 
 
@@ -230,6 +235,10 @@ def _folded(column, dialect: str):
 def sql_type_clause(t: str):
     if t == "subclip":
         return Asset.subclip_id.is_not(None)
+    if t == "project":
+        return Asset.mime_type.in_(PROJECT_TYPES)
+    if t == "video":
+        return or_(Asset.mime_type.startswith("video/"), Asset.mime_type == MXF_TYPE)
     return Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True)
 
 
