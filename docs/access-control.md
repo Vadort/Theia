@@ -58,7 +58,7 @@ La page se ferme définitivement dès qu'un administrateur existe. Theia ne cré
 - Désactiver un compte ou réinitialiser son mot de passe ferme toutes ses sessions. Changer son propre mot de passe ferme les autres.
 - **Paramètres → Connexions** permet une seule session par compte : une connexion ferme alors la précédente.
 - **Essais limités** : par compte depuis une même adresse IP (`LOGIN_MAX_FAILURES_ACCOUNT`), par IP (`LOGIN_MAX_FAILURES_IP`), et par compte toutes IP
-  confondues.
+  confondues. Un administrateur rend l'accès sans attendre : Utilisateurs → Actions → **Débloquer la connexion**.
 - Derrière un autre proxy que celui fourni, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=<adresse du proxy>`, **jamais `*`** : un client
   choisirait son adresse.
 - Mots de passe hachés avec scrypt ; seule l'empreinte des jetons est gardée.

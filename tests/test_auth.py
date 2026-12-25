@@ -1,4 +1,5 @@
 import logging
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -226,6 +227,31 @@ def test_login_refused_when_redis_down(ctx, monkeypatch):
 
     monkeypatch.setattr(limiter, "check", down)
     assert login(client).status_code == 503
+
+
+def test_admin_unblocks_a_login(ctx):
+    """« Trop de tentatives » : levé tout de suite par un administrateur, et par lui seul."""
+    client, _, Session, _ = ctx
+    alice = add_user(Session)
+    add_user(Session, email="admin@example.org", admin=True)
+    add_user(Session, email="bob@example.org")
+    admin = bearer(login(client, email="admin@example.org").json()["access_token"])
+    bob = bearer(login(client, email="bob@example.org").json()["access_token"])
+    url = f"/users/{alice}/unlock"
+    assert client.post(url, headers=admin).json() == {"was_blocked": False}
+    for _ in range(3):
+        login(client, password="wrong")
+    assert login(client).status_code == 429
+    assert client.post(url, headers=bob).status_code == 403 and client.post(url).status_code == 401
+    assert login(client).status_code == 429
+    assert client.post(url, headers=admin).json() == {"was_blocked": True}
+    assert login(client).status_code == 200
+    for i in range(10):                       # adresse bloquée par d'autres comptes : alice est débloquée aussi
+        login(client, email=f"u{i}@example.org", password="wrong")
+    assert login(client).status_code == 429
+    assert client.post(url, headers=admin).json() == {"was_blocked": True}
+    assert login(client).status_code == 200
+    assert client.post(f"/users/{uuid.uuid4()}/unlock", headers=admin).status_code == 404
 
 
 # --- Audit de sécurité : blocage de compte, mot de passe propre ---------------------------------

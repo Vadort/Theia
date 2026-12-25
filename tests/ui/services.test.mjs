@@ -1041,6 +1041,8 @@ test('utilisateurs : filtres, recherche sans accents, actions possibles et mot d
   assert.ok(lastAdmin.delete.disabled && /Dernier administrateur/.test(lastAdmin.delete.hint));
   assert.ok(!byKey(userActions(users[0], { meId: 'b', activeAdmins: 2 })).delete.disabled);
   assert.ok(!byKey(userActions(users[1], { meId: 'a', activeAdmins: 1 })).delete.disabled);
+  assert.ok(!byKey(userActions(users[1], { meId: 'a', activeAdmins: 1 })).unlock.disabled);
+  assert.ok(byKey(userActions(users[1], { meId: 'x', activeAdmins: 1, meAdmin: false })).unlock.disabled);     // administrateurs seulement
   const pw = generatePassword();
   assert.equal(pw.length, 20);
   assert.match(pw, /^[A-Za-z2-9._-]+$/);

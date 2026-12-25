@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
-                          get_session_principal, has_capability, require_capability, require_user_admin)
+                          get_session_principal, has_capability, require_admin, require_capability, require_user_admin)
 from mam.auth import (setup_code, setup_code_matches, LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
                       close_previous_sessions, create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
                       validate_username, verify_password)
@@ -165,6 +165,7 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
         # Sans compteur de tentatives, on refuse plutôt que d'ouvrir la porte au bourrage d'identifiants.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "connexion temporairement indisponible") from exc
     except TooManyAttempts as exc:
+        limiter.blocked(account, ip)
         audit_event(db, "login_blocked", ip=ip)
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "trop de tentatives, réessayer plus tard",
                             headers={"Retry-After": str(exc.retry_after)}) from exc
@@ -418,6 +419,26 @@ def delete_users(body: BulkIdsIn, admin: Annotated[Principal, Depends(require_ca
     dernier administrateur actif reste protégé même s'il fait partie de la sélection, son propre compte est refusé).
     Réponse 200 : réussites, et pour chaque échec le code et la raison."""
     return run_bulk(db, body.ids, lambda item: _delete_user(db, admin, item))
+
+
+class UnlockOut(BaseModel):
+    was_blocked: bool = Field(description="la connexion de ce compte était bloquée (trop de tentatives)")
+
+
+@users_router.post("/users/{user_id}/unlock", response_model=UnlockOut)
+def unlock_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_admin)], db: Annotated[Session, Depends(get_db)],
+                limiter: Annotated[LoginLimiter, Depends(get_login_limiter)]) -> UnlockOut:
+    """Débloque la connexion d'un compte après « trop de tentatives », sans attendre la fin du délai (administrateurs
+    seulement). Le mot de passe et les sessions ne changent pas."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
+    try:
+        was_blocked = limiter.unlock(user.username)
+    except redis.RedisError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "déblocage momentanément indisponible, réessayez") from exc
+    audit_event(db, "login_unblocked", user_id=str(admin.user.id), target_type="user", target_id=str(user.id), was_blocked=was_blocked)
+    return UnlockOut(was_blocked=was_blocked)
 
 
 @users_router.patch("/users/{user_id}", response_model=UserOut)

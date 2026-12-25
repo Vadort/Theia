@@ -45,6 +45,7 @@ export function userActions(user, { meId, activeAdmins, meAdmin = true }) {
     { key: 'rights', label: 'Droits…' },
     { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap' || protectedAdmin,
       hint: protectedAdmin ? adminOnly : user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
+    { key: 'unlock', label: 'Débloquer la connexion', disabled: !meAdmin, hint: adminOnly },
     { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self || protectedAdmin,
       hint: protectedAdmin ? adminOnly : selfHint },
     { key: 'toggle-admin', label: user.is_admin ? 'Retirer les droits administrateur…' : 'Nommer administrateur…', disabled: self || !meAdmin,
@@ -117,6 +118,7 @@ export async function render({ api, state, main, params = {} }) {
   h('details', { class: 'card rules' }, h('summary', {}, 'Désactiver ou supprimer ?'), h('ul', {},
     h('li', {}, 'Désactiver : la personne ne peut plus se connecter, ses sessions sont fermées et ses tokens refusés ; tout est conservé et revient à la réactivation.'),
     h('li', {}, 'Supprimer : définitif. Sessions, tokens, accès directs et appartenances aux groupes sont effacés ; les médias importés restent, sans auteur ; le journal d’audit garde la trace des actions.'))),
+  h('p', { class: 'help' }, '« Trop de tentatives » à la connexion : un administrateur rend l’accès tout de suite avec « Débloquer la connexion ».'),
   h('p', { class: 'help' }, 'Sessions et tokens des autres comptes : l’API ne permet pas de les lister ; désactiver un compte ferme ses sessions et bloque ses tokens.'));
 
   async function load() {
@@ -259,6 +261,13 @@ export async function render({ api, state, main, params = {} }) {
     closeContextMenu({ restoreFocus: false });
     if (key === 'rights') { showRights(api, state.me, u, notify); return; }
     if (key === 'password') { resetPassword(api, u, notify); return; }
+    if (key === 'unlock') {          // « Trop de tentatives. Réessayez dans 14 min. » : accès rendu tout de suite
+      try {
+        const { was_blocked: blocked } = await api.unlockUser(u.id);
+        notify('ok', blocked ? `Connexion de ${u.username} débloquée : nouvel essai possible tout de suite.` : `La connexion de ${u.username} n’était pas bloquée.`);
+      } catch (err) { notify('error', err.message); }
+      return;
+    }
     if (key === 'toggle-active') {
       if (u.is_active && !await confirmDialog({ title: `Désactiver ${u.username} ?`, confirmLabel: 'Désactiver',
         consequences: ['Toutes ses sessions sont fermées immédiatement.', 'Ses tokens d’API sont refusés tant que le compte est désactivé.',

@@ -301,9 +301,24 @@ class LoginLimiter:
             pipe.expire(key, self.window, nx=True)
         pipe.execute()
 
+    def blocked(self, email: str, ip: str) -> None:
+        """Retient l'adresse d'où ce compte est refusé, même si elle a été bloquée par d'autres comptes (voir unlock)."""
+        self.r.set(self._keys(email, ip)[0], 0, nx=True, ex=self.window)
+
     def success(self, email: str, ip: str) -> None:
         acct_ip, _, acct = self._keys(email, ip)
         self.r.delete(acct_ip, acct)
+
+    def unlock(self, account: str) -> bool:
+        """Efface les échecs du compte, et ceux des adresses d'où il a échoué (sinon une adresse bloquée le retiendrait
+        encore). Renvoie True si la connexion était bloquée. Décision d'un administrateur seulement."""
+        prefix, _, acct = self._keys(account, "")
+        pairs = list(self.r.scan_iter(match=f"{prefix}*", count=1000))
+        ips = [f"mam:login:fail:ip:{(k.decode() if isinstance(k, bytes) else k)[len(prefix):]}" for k in pairs]
+        limits = [(k, self.max_account) for k in pairs] + [(k, self.max_ip) for k in ips] + [(acct, self.max_account * self.GLOBAL_FACTOR)]
+        counts = self.r.mget([k for k, _ in limits])
+        self.r.delete(*(k for k, _ in limits))
+        return any(int(n or 0) >= limit for n, (_, limit) in zip(counts, limits))
 
 
 # --- Code d'installation (/setup) ---------------------------------------------------------------

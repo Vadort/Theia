@@ -85,7 +85,7 @@ export const SCOPE_LABELS = { read: 'Lire', upload: 'Déposer', edit: 'Modifier'
 export const ADMIN_SCOPES = ['users'];
 
 export const AUDIT_LABELS = {
-  login: 'Connexion', login_failed: 'Connexion refusée', login_blocked: 'Connexion bloquée', logout: 'Déconnexion',
+  login: 'Connexion', login_failed: 'Connexion refusée', login_blocked: 'Connexion bloquée', login_unblocked: 'Connexion débloquée', logout: 'Déconnexion',
   session_revoked: 'Session révoquée', password_changed: 'Mot de passe modifié',
   password_change_failed: 'Changement de mot de passe refusé', user_created: 'Utilisateur créé', user_deleted: 'Utilisateur supprimé',
   user_updated: 'Utilisateur modifié', token_created: 'Token créé', token_revoked: 'Token révoqué',
