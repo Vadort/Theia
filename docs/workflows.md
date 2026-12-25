@@ -358,7 +358,7 @@ Les serveurs **SFTP**, **FTPS**, **FTP** (en clair, à éviter) et **S3** se rè
 - Les secrets sont chiffrés et jamais réaffichés ; changer d'adresse demande de les ressaisir.
 - Une destination employée, ou qui contient des archives, ne peut pas être retirée.
 
-**Archiver** envoie l'original, le vérifie, puis le retire de Theia. Le proxy, la vignette et les métadonnées restent ; le média porte la mention **Archivé**.
+**Archiver** envoie l'original, le vérifie, puis le retire de Theia. Le proxy, la vignette et les métadonnées restent ; le média porte une bille orange (**archivé**).
 
 | Archive | Original |
 |---|---|
@@ -367,7 +367,7 @@ Les serveurs **SFTP**, **FTPS**, **FTP** (en clair, à éviter) et **S3** se rè
 
 L'étape attend la fin des traitements en cours. Elle est refusée si une copie virtuelle ou une version emploie le même original.
 
-**Restaurer** fait revenir l'original ; le média porte la mention **Restauré**. La copie archivée est gardée ou supprimée, au choix. Avec S3 Glacier, l'étape reste en
+**Restaurer** fait revenir l'original ; la bille orange disparaît. La copie archivée est gardée ou supprimée, au choix. Avec S3 Glacier, l'étape reste en
 pause pendant les quelques heures de préparation.
 
 #### TAMS
