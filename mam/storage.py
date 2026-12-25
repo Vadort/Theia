@@ -69,6 +69,44 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"échec de l'envoi de {key!r}") from exc
 
+    # Envoi par morceaux (mam.api.chunked_uploads).
+    def _multipart(self, call, **args):
+        try:
+            return call(Bucket=self.bucket, **args)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError("échec de l'envoi par morceaux") from exc
+
+    def multipart_start(self, key: str, content_type: str) -> str:
+        self.ensure_bucket()
+        return self._multipart(self.client.create_multipart_upload, Key=key, ContentType=content_type)["UploadId"]
+
+    def multipart_put(self, key: str, upload_id: str, number: int, fileobj: BinaryIO, size: int) -> None:
+        self._multipart(self.client.upload_part, Key=key, UploadId=upload_id, PartNumber=number, Body=fileobj, ContentLength=size)
+
+    def multipart_parts(self, key: str, upload_id: str) -> list[dict]:
+        """Morceaux reçus : [{PartNumber, ETag, Size}]."""
+        out, after = [], 0
+        while True:
+            page = self._multipart(self.client.list_parts, Key=key, UploadId=upload_id, PartNumberMarker=after)
+            out += [{k: p[k] for k in ("PartNumber", "ETag", "Size")} for p in page.get("Parts") or []]
+            if not page.get("IsTruncated"):
+                return out
+            after = page["NextPartNumberMarker"]
+
+    def multipart_complete(self, key: str, upload_id: str, parts: list[dict]) -> None:
+        self._multipart(self.client.complete_multipart_upload, Key=key, UploadId=upload_id,
+                        MultipartUpload={"Parts": [{"PartNumber": p["PartNumber"], "ETag": p["ETag"]} for p in parts]})
+
+    def multipart_abort(self, key: str, upload_id: str) -> None:
+        """Efface les morceaux ; un envoi déjà disparu n'est pas une erreur."""
+        try:
+            self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchUpload":
+                raise StorageError("échec de l'annulation de l'envoi") from exc
+        except BotoCoreError as exc:
+            raise StorageError("stockage objet injoignable") from exc
+
     def download(self, key: str, fileobj: BinaryIO) -> None:
         try:
             self.client.download_fileobj(self.bucket, key, fileobj)

@@ -51,8 +51,17 @@ class WorkerOut(BaseModel):
 
 
 class AuxServiceOut(BaseModel):
-    service: Literal["ingest", "storage-mounter", "workflow"]
+    service: Literal["ingest", "storage-mounter", "workflow", "mos-gateway"]
     online: bool
+
+
+class NewsroomOut(BaseModel):
+    """Rédaction reliée par MOS (sans adresse)."""
+    id: str
+    connected: bool
+    pending: int = Field(description="messages en attente d'envoi")
+    last_seen_seconds: float | None
+    error: bool = Field(description="dernier échange refusé ou impossible (détail dans Paramètres)")
 
 
 class FfmpegOut(BaseModel):
@@ -66,6 +75,7 @@ class FfmpegOut(BaseModel):
 class WorkersOut(BaseModel):
     workers: list[WorkerOut]
     services: list[AuxServiceOut]
+    newsrooms: list[NewsroomOut] = Field([], description="rédactions reliées par MOS ; vide si le lien n'est pas activé")
     ffmpeg: FfmpegOut
     checked_at: datetime
 
@@ -126,7 +136,13 @@ def workers_status(queue: Annotated[TaskQueue, Depends(get_queue)],
     services = [AuxServiceOut(service="ingest", online=ingest_routes.service_online(queue)),
                 AuxServiceOut(service="storage-mounter", online=storage_routes.service_online(queue)),
                 AuxServiceOut(service="workflow", online=_workflow_online(queue))]
+    from mam import mos_gateway
+    from mam.api.mos_routes import ncs_states
+    link = mos_gateway.read_status(queue.r)
+    if link and link.get("enabled"):
+        services.append(AuxServiceOut(service="mos-gateway", online=mos_gateway.online(link)))
+    newsrooms = [NewsroomOut(**n.model_dump(exclude={"error"}), error=bool(n.error)) for n in (ncs_states(link) if link and link.get("enabled") else [])]
     s = get_settings()
     limit = max(1, min(ABSOLUTE_MAX * s.ffmpeg_nodes, s.ffmpeg_max_jobs))
-    return WorkersOut(workers=workers, services=services, ffmpeg=FfmpegOut(active=active, limit=limit, absolute_max=ABSOLUTE_MAX * s.ffmpeg_nodes, accel=_accel_state(queue)),
+    return WorkersOut(workers=workers, services=services, newsrooms=newsrooms, ffmpeg=FfmpegOut(active=active, limit=limit, absolute_max=ABSOLUTE_MAX * s.ffmpeg_nodes, accel=_accel_state(queue)),
                       checked_at=datetime.now(timezone.utc))

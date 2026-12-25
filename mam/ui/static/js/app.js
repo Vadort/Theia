@@ -29,6 +29,7 @@ const routes = [
   { path: '/workflows', load: () => import('./views/workflows.js'), nav: 'workflows', cap: 'workflows.view' },
   { path: '/mxl', load: () => import('./views/mxl.js'), nav: 'mxl', cap: 'mxl.view' },
   { path: '/storages', load: () => import('./views/storages.js'), nav: 'storages', cap: 'storages.view' },
+  { path: '/rundowns', load: () => import('./views/rundowns.js'), nav: 'rundowns', cap: 'rundowns.view' },
   { path: '/activity', load: () => import('./views/activity.js'), nav: 'activity', cap: ['activity.view', 'stats.view'] },
   { path: '/account', load: () => import('./views/account.js'), nav: 'account' },
   { path: '/folders', load: () => import('./views/explorer.js'), nav: 'folders' },
@@ -55,7 +56,7 @@ function sessionExpired() {
 
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
-const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', workflows: 'flow', mxl: 'activity', storages: 'storage', folders: 'folder',
+const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', workflows: 'flow', rundowns: 'list', mxl: 'activity', storages: 'storage', folders: 'folder',
   activity: 'activity', users: 'users', groups: 'users', directory: 'lock', settings: 'settings', account: 'user' };
 const sidebar = document.getElementById('app-sidebar');
 let badgeTimer = null;

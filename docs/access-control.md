@@ -134,6 +134,7 @@ Un **groupe** réunit des personnes qui ont besoin des mêmes droits. Un compte 
 | | `workflows.manage` | créer, modifier, activer, supprimer des workflows ; les lancer, relancer ou annuler une exécution. Les actions s'exécutent avec les droits du compte qui enregistre, revérifiés à chaque étape ([Workflows](workflows.md#droits)) |
 | | `workflows.run` | lancer un workflow actif sur un média lisible, sans pouvoir le modifier (compris dans `workflows.manage`) ; les briques agissent avec les droits du propriétaire du workflow |
 | | `workflows.approve` | valider ou refuser les jobs en attente de décision (brique « Validation par une personne ») ; lecture du média requise |
+| Conduites | `rundowns.view` / `rundowns.edit` | page Conduites / associer un média à une vidéo attendue |
 | Paramètres | `settings.manage` | format pivot, champs de métadonnées, conventions de nommage, hôtes d'API des workflows, variables globales `{const.*}`, logos et profils d'encodage (lecture aussi avec `workflows.manage`), destinations SFTP / FTP / S3 des briques « Livrer » et « Archiver » et des sauvegardes de la base, serveurs TAMS (secrets en écriture seule), API TAMS, suppression des jobs ; carte « Sauvegardes de la base » : administrateurs seulement |
 | Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
 | | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |
@@ -146,6 +147,7 @@ Un **groupe** réunit des personnes qui ont besoin des mêmes droits. Un compte 
 |---|---|---|
 | Télécharger l'original, ses versions et le format pivot | `assets.download` | lecture |
 | Send to | `assets.send` | lecture du média ; destination : stockage de playout **choisi** pour le compte ou un de ses groupes, ou dont le dossier permet le dépôt |
+| Archiver, restaurer | `assets.archive` | modification ; dépôt pour restaurer un subclip. Destination SMB/NFS : dépôt sur son dossier |
 | Classer en lecture seule | `assets.classify` | modification sur le dossier d'origine ; **lecture** suffit sur le dossier cible (sinon modification) |
 | Relancer indexation, vignette, proxy, pivot | `jobs.retry` | modification |
 | Retirer un job de la page Jobs | `jobs.remove` | suppression |
@@ -155,7 +157,7 @@ Un droit d'action **n'ouvre jamais** un dossier : il s'ajoute au droit du dossie
 
 **À savoir**
 
-- Un nouveau compte reçoit `ingest.view`, `activity.view` et les actions courantes sur les médias ; `ingest.record` et `assets.classify` sont à donner.
+- Un nouveau compte reçoit `ingest.view`, `activity.view` et les actions courantes sur les médias ; `ingest.record`, `assets.classify`, `assets.archive` et les droits des conduites sont à donner.
 - **Send to** : on coche les stockages de playout autorisés pour un compte ou un groupe. Cela ne donne aucun accès aux fichiers du stockage.
 - **Classer en lecture seule** : déposer un média dans un dossier où l'on n'a que la lecture. On ne peut pas l'en ressortir ensuite.
 

@@ -177,13 +177,15 @@ def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
 
 
 def test_published_ports():
-    """Commun : seul l'ingest publie (UDP, mode host). Local : API (et Grafana). Prod : Traefik seul (80/443)."""
+    """Commun : seuls l'ingest (UDP) et le lien MOS (TCP) publient, en mode host. Local : API (et Grafana). Prod : Traefik seul (80/443)."""
     for name in ("stack.yml", "stack.logs.yml", "stack.monitoring.yml"):
         for svc, spec in load(name)["services"].items():
-            if svc != "ingest":
+            if svc not in ("ingest", "mos-gateway"):
                 assert "ports" not in spec, f"{name} : {svc}"
     ingest = load("stack.yml")["services"]["ingest"]["ports"]
     assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == {(p, "udp", "host") for p in range(9000, 9004)}
+    link = load("stack.yml")["services"]["mos-gateway"]["ports"]                # mode host : l'adresse de la rédaction est vérifiée
+    assert {(p["published"], p["protocol"], p["mode"]) for p in link} == {(10540, "tcp", "host"), (10541, "tcp", "host")}
     assert set(load("stack.local.yml")["services"]) == {"api"}
     obs = load("stack.local.observability.yml")["services"]
     assert set(obs) == {"grafana", "api"} and "ports" not in obs["api"]          # api : adresse de Grafana (Outils)
@@ -337,7 +339,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
         assert f"--target {target}" in script
     stack = load("stack.yml")["services"]
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"db-backup", "indexer", "transcoder", "transcoder-extra", "ingest"}
-    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow", "script-proxy", "guardian"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow", "script-proxy", "guardian", "mos-gateway"}
 
 
 def test_swarm_reindex_options_and_nightly_repair_documented():

@@ -47,7 +47,7 @@ def _run_join(ctx: StepContext) -> dict:
 # --- Sous-workflow --------------------------------------------------------------------------------------------------
 
 def callable_workflows(db: Session) -> dict[str, Workflow]:
-    return {str(w.id): w for w in db.scalars(select(Workflow))
+    return {str(w.id): w for w in db.scalars(select(Workflow).where(Workflow.builtin.is_(None)))
             if (trigger_node(w.graph) or {}).get("brick") == "workflow.call"}
 
 

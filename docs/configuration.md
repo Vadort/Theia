@@ -174,6 +174,7 @@ Voir [workflows.md](workflows.md#réglages).
 |---|---|---|
 | `INGEST_PORT_MIN`, `INGEST_PORT_MAX` | `9000`, `9003` | ports UDP d'écoute |
 | `INGEST_BIND` | `127.0.0.1` | adresse publiée ; `0.0.0.0` pour recevoir du réseau |
+| `MOS_BIND` | `127.0.0.1` | Compose : adresse publiée pour la rédaction (MOS, ports 10540 et 10541) ; `0.0.0.0` pour recevoir du réseau |
 | `INGEST_PUBLIC_HOST` | — | adresse montrée aux émetteurs |
 | `INGEST_MAX_DURATION_SECONDS` | `43200` | durée maximale d'un enregistrement (12 h) |
 | `INGEST_MAX_BYTES` | `0` | taille maximale ; 0 : sans limite |

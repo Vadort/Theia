@@ -20,7 +20,7 @@ from jsonschema import Draft202012Validator
 from mam.api.main import app
 from mam.api.openapi import EXAMPLES, TAGS
 
-PUBLIC = {("get", "/health"), ("get", "/ready"), ("post", "/auth/login"), ("get", "/setup/status"), ("post", "/setup"),
+PUBLIC = {("get", "/health"), ("get", "/ready"), ("post", "/auth/login"), ("get", "/setup/status"), ("get", "/integrations/premiere.ccx"), ("post", "/setup"),
           ("post", "/workflow-hooks/{run_id}/{node_id}"),       # signature HMAC dans l'adresse, pas de session
           ("post", "/workflow-triggers/{workflow_id}/webhook")}  # déclencheur Webhook : adresse signée, pas de session
 

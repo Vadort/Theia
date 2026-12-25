@@ -40,7 +40,7 @@ END_OUTCOMES = {"success": "Terminé", "failure": "En échec"}
 # section vient de son rang (.wf-tone-N, css/app.css). Seule source : une brique oubliée ici fait échouer les tests.
 PALETTE = {
     "Déclencheurs": ("asset.ready", "folder.watch", "search.match", "schedule.interval", "webhook.receive", "workflow.call", "manual"),
-    "Fichiers et médias": ("asset.create", "asset.copy", "asset.link", "asset.move", "folder.move", "asset.archive", "asset.restore",
+    "Fichiers et médias": ("asset.create", "asset.copy", "asset.link", "asset.move", "folder.move", "asset.archive", "asset.restore", "asset.restore_part",
                            "derivatives.regenerate", "asset.delete"),
     "Métadonnées": ("metadata.set", "metadata.read", "metadata.wait", "tags.remove", "asset.rename", "metadata.sidecar",
                     "metadata.write", "markers.add"),

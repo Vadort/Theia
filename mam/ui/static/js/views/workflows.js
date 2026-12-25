@@ -158,6 +158,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       if ((p.mode || 'remote') === 'storage') return p.storage_id ? `vers ${depositStorages.find((x) => x.id === p.storage_id)?.name || 'stockage'}${sub}` : 'stockage à choisir';
       return p.target_id ? `vers ${deliveryTargets.find((x) => x.id === p.target_id)?.name || p.target_id}${sub} · original retiré de Theia` : 'destination à choisir';
     }
+    case 'asset.restore_part': return p.start ? `${p.start} → ${p.end}` : 'extrait du subclip';
     case 'asset.restore': return p.keep_archive === false ? 'archive supprimée après le retour' : 'archive gardée';
     case 'media.audiomap': {
       const lines = String(p.layout || '').split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));

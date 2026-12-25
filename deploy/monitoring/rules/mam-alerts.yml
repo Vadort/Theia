@@ -374,6 +374,32 @@ groups:
       dashboard: mam-ingest
       logs: '{service="ingest"} |= "MXL"'
       runbook: docs/observability.md#supervision-alertes
+- name: mam-newsroom
+  rules:
+  - alert: MamMosGatewayDown
+    expr: max(mam_mos_heartbeat_age_seconds{namespace="mam"}) > 60
+    for: 2m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Passerelle MOS arrêtée
+      description: Le service mos-gateway ne donne plus de signal ; la rédaction ne reçoit plus l'état des vidéos et ses changements de conduite attendent.
+      dashboard: mam-newsroom
+      logs: '{service="mos-gateway"}'
+      runbook: docs/observability.md#supervision-alertes
+  - alert: MamNewsroomDisconnected
+    expr: min by (ncs) (mam_mos_connected{namespace="mam"}) == 0
+    for: 5m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Rédaction « {{ $labels.ncs }} » non reliée depuis 5 min
+      description: Aucune connexion MOS avec cette rédaction (logiciel arrêté, réseau ou pare-feu). Les messages sont gardés et partiront à son retour.
+      dashboard: mam-newsroom
+      logs: '{service="mos-gateway"}'
+      runbook: docs/observability.md#supervision-alertes
 - name: mam-database
   rules:
   - alert: MamDbBackupFailed

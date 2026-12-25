@@ -50,4 +50,4 @@ def archived_reason(asset) -> str | None:
     if a.get("kind") != "remote":
         return None
     return (f"original archivé sur « {a.get('target')} » ({a.get('path')}) : restaurez-le d'abord "
-            "(brique de workflow « Restaurer »)")
+            "(bouton « Restaurer » de sa fiche, ou brique « Restaurer »)")

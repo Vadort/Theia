@@ -48,6 +48,10 @@ CATALOG: tuple[Capability, ...] = (
     Capability("activity.view", "Voir", "page Activité : services, workers, files de tâches", "Activité", "tool"),
     Capability("stats.view", "Voir les statistiques", "page Activité : heures ingérées, livrées et stockées par service, et passages à "
                "l'antenne (tous dossiers confondus)", "Activité", "tool"),
+    Capability("rundowns.view", "Voir", "page Conduites : conduites de la rédaction et état de leurs vidéos ; médias à glisser dans un sujet",
+               "Conduites", "tool"),
+    Capability("rundowns.edit", "Associer un média", "associer un média à une vidéo attendue par la rédaction, ou retirer cette demande",
+               "Conduites", "tool"),
     Capability("audit.view", "Consulter", "journal d'audit (connexions, droits, dépôts, suppressions…)", "Audit", "tool"),
     Capability("assets.download", "Télécharger l'original", "original, versions précédentes et format pivot (droit de "
                "lecture du dossier aussi requis)", "Actions sur les médias", "action"),
@@ -59,6 +63,8 @@ CATALOG: tuple[Capability, ...] = (
                "modification du dossier aussi requis)", "Actions sur les médias", "action"),
     Capability("jobs.remove", "Retirer des jobs", "retirer un job de la page Jobs (droit de suppression du dossier aussi "
                "requis)", "Actions sur les médias", "action"),
+    Capability("assets.archive", "Archiver et restaurer", "envoyer l'original vers une archive et le retirer du stockage de Theia, le rapatrier, ou "
+               "rapatrier seulement un subclip (droit de modification du dossier aussi requis ; dépôt pour un subclip)", "Actions sur les médias", "action"),
     Capability("assets.delete", "Supprimer des médias", "suppression définitive (droit de suppression du dossier aussi "
                "requis)", "Actions sur les médias", "action"),
 )

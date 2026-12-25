@@ -1209,9 +1209,46 @@ def traefik() -> dict:
     return b.build()
 
 
+def newsroom() -> dict:
+    b = Board("mam-newsroom", "Theia — Rédaction et antenne", "Lien MOS avec les rédactions, conduites et vidéos attendues, "
+              "passages à l'antenne lus dans les journaux du playout.")
+    b.text("**Rédaction** : section vide tant que le lien MOS n'est pas activé (Paramètres → Échanges → Conduites). "
+           "**Antenne** : vide tant qu'aucun journal de diffusion n'est lu (Paramètres → Échanges → Journal de diffusion).", h=2)
+    b.row("Lien MOS")
+    b.add(stat("Signal de la passerelle", [target(f'max(mam_mos_heartbeat_age_seconds{{{NS}}})', "âge")], unit="s", color="value",
+               steps=[{"color": "green", "value": None}, {"color": "red", "value": 60}],
+               desc="Âge du dernier signal du service mos-gateway : au-delà de 60 s, il est arrêté."), 6, 5)
+    b.add(stat("Rédactions reliées", [target(f'max by (ncs) (mam_mos_connected{{{NS}}})', "{{ncs}}")], color="background",
+               steps=[{"color": "red", "value": None}, {"color": "green", "value": 1}],
+               mappings=[{"type": "value", "options": {"0": {"text": "hors ligne"}, "1": {"text": "reliée"}}}],
+               desc="Une case par rédaction déclarée : une connexion MOS au moins est ouverte."), 9, 5)
+    b.add(stat("Dernier échange", [target(f'max by (ncs) (mam_mos_last_exchange_age_seconds{{{NS}}})', "{{ncs}}")], unit="s", color="value",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 90}, {"color": "red", "value": 300}],
+               desc="Un signal passe au moins toutes les 30 s : au-delà de 90 s, la liaison est coupée."), 9, 5)
+    b.add(ts("Messages en attente d'envoi", [target(f'max by (ncs) (mam_mos_pending_messages{{{NS}}})', "{{ncs}}")], "short",
+             desc="Médias et états pas encore reçus par la rédaction. Monte si elle est arrêtée, puis redescend à son retour."), 12, 7)
+    b.add(ts("Liaison dans le temps", [target(f'max by (ncs) (mam_mos_connected{{{NS}}})', "{{ncs}}")], "short",
+             desc="1 : reliée ; 0 : hors ligne."), 12, 7)
+    b.row("Conduites")
+    b.add(stat("Conduites", [target(f'max(mam_rundowns{{{NS}}})', "conduites")], color="none", desc="Conduites tenues par la rédaction en ce moment."), 6, 5)
+    b.add(stat("Vidéos pas encore prêtes", [target(f'sum(max by (state) (mam_rundown_videos{{{NS}, state!="ready"}}))', "vidéos")], color="value",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+               desc="Vidéos placées dans une conduite et non prêtes : en traitement, archivées, absentes, attendues ou inconnues."), 9, 5)
+    b.add(stat("Vidéos demandées sans média", [target(f'max(mam_rundown_wanted_videos{{{NS}}})', "vidéos")], color="value",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+               desc="Demandées par un journaliste ; à associer à un média sur la page Conduites."), 9, 5)
+    b.add(ts("Vidéos des conduites par état", [target(f'max by (state) (mam_rundown_videos{{{NS}}})', "{{state}}")], "short", stack=True,
+             desc="ready : prête ; waiting : demandée, sans média ; unknown : identifiant que Theia ne connaît pas."), 24, 8)
+    b.row("Antenne")
+    b.add(ts("Passages à l'antenne sur 24 h", [target(f'max by (status) (mam_air_events_24h{{{NS}}})', "{{status}}")], "short",
+             desc="aired : diffusé en entier ; partial : interrompu ; failed : raté. Lu dans les journaux du playout."), 24, 8)
+    b.add(logs_panel("Logs de la passerelle MOS", problems("mos-gateway"), "Connexions refusées, messages refusés par la rédaction, erreurs."), 24, 8)
+    return b.build()
+
+
 BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api, "mam-queues": queues,
           "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies,
-          "mam-logs": logs, "mam-catalog": catalog, "mam-traces": traces, "mam-traefik": traefik}
+          "mam-logs": logs, "mam-catalog": catalog, "mam-traces": traces, "mam-traefik": traefik, "mam-newsroom": newsroom}
 
 
 def render() -> dict[str, str]:

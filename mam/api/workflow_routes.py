@@ -105,6 +105,7 @@ class RunOut(BaseModel):
     id: uuid.UUID
     workflow_id: uuid.UUID
     workflow_name: str
+    builtin: bool = Field(False, description="job d'un bouton de Theia (Archiver, Restaurer) : pas de workflow à ouvrir")
     workflow_version: int
     asset_id: uuid.UUID | None
     asset_code: str | None
@@ -216,7 +217,7 @@ def _invalid(errors: dict[str, str]) -> HTTPException:
 
 def _get(db: Session, workflow_id: uuid.UUID) -> Workflow:
     wf = db.get(Workflow, workflow_id)
-    if wf is None:
+    if wf is None or wf.builtin:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "workflow introuvable")
     return wf
 
@@ -287,7 +288,7 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
     else:
         state, left = run.status, 0
     return RunOut(
-        id=run.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "—", workflow_version=run.workflow_version,
+        id=run.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "—", builtin=bool(wf and wf.builtin), workflow_version=run.workflow_version,
         asset_id=run.asset_id, asset_code=asset.code if asset else None, asset_title=asset.title if asset else None,
         triggered_by=run.triggered_by, subclip_id=run.subclip_id, subclip_title=run.subclip_title, clip_in=run.clip_in,
         clip_out=run.clip_out, status=run.status, state=state, priority=name_of(run.priority),
@@ -411,7 +412,7 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
                       notify_channels=[{"id": c["id"], "name": c["name"], "kind": c["kind"]} for c in get_channels(db)],
                       workflows=[{"id": str(w.id), "name": w.name,
                                   "callable": (bricks.trigger_node(w.graph) or {}).get("brick") == "workflow.call"}
-                                 for w in db.scalars(select(Workflow).order_by(Workflow.name))],
+                                 for w in db.scalars(select(Workflow).where(Workflow.builtin.is_(None)).order_by(Workflow.name))],
                       is_admin=bool(principal.user.is_admin))
 
 
@@ -527,9 +528,9 @@ def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated
     failing = db.execute(select(WorkflowStep.brick, func.count()).where(
         WorkflowStep.run_id.in_(visible), WorkflowStep.status == "failed", WorkflowStep.finished_at >= day)
         .group_by(WorkflowStep.brick).order_by(func.count().desc()).limit(5)).all()
-    enabled = db.scalar(select(func.count()).select_from(Workflow).where(Workflow.enabled.is_(True))) or 0
+    enabled = db.scalar(select(func.count()).select_from(Workflow).where(Workflow.enabled.is_(True), Workflow.builtin.is_(None))) or 0
     return WorkflowStatsOut(
-        workflows_enabled=enabled, workflows_total=db.scalar(select(func.count()).select_from(Workflow)) or 0,
+        workflows_enabled=enabled, workflows_total=db.scalar(select(func.count()).select_from(Workflow).where(Workflow.builtin.is_(None))) or 0,
         runs=runs, on_hold=on_hold, awaiting_approval=approval,
         last_24h={"succeeded": last.get("succeeded", 0), "failed": last.get("failed", 0)},
         avg_duration_seconds=round(sum(durations) / len(durations), 1) if durations else None,
@@ -544,7 +545,7 @@ def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated
 def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(LIST)]) -> list[WorkflowOut]:
     """Workflows, dans l'ordre choisi (sinon par nom) : graphe de briques, propriétaire, exécutions par état."""
     manage = _manager(db, principal)
-    return [_out(db, wf, manage) for wf in db.scalars(_ordered(select(Workflow)))]
+    return [_out(db, wf, manage) for wf in db.scalars(_ordered(select(Workflow).where(Workflow.builtin.is_(None))))]
 
 
 def _ordered(q):

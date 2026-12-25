@@ -6,6 +6,7 @@ import { icon } from '../icons.js';
 import { buildHash } from '../router.js';
 import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
+import { mosCard } from '../mos-admin.js';
 import { airlogCard } from '../airlog-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
 import { dbBackupCard } from '../backup-admin.js';
@@ -46,6 +47,7 @@ export const SECTIONS = [
   { id: 'exchanges', label: 'Échanges', icon: 'send', help: 'Serveurs et logiciels avec lesquels Theia échange des fichiers ou des données.', cards: [
     { title: 'Destinations', words: 'sftp ftp s3 tams livraison archive serveur delivery server', build: deliveryTargetsCard },
     { title: 'Hôtes d’API', words: 'appel http', build: apiEndpointsCard },
+    { title: 'Conduites (MOS)', words: 'enps inews octopus redaction nrcs ncs rundown newsroom jt journal', build: mosCard },
     { title: 'Journal de diffusion', words: 'as-run asrun playout antenne passages droits auteurs log', build: airlogCard },
     { title: 'TAMS', words: 'bbc segments direct live', build: tamsCard }] },
   { id: 'notifications', label: 'Notifications', icon: 'alert', help: 'Où et quand Theia prévient les administrateurs.', cards: [

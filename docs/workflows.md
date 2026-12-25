@@ -381,8 +381,17 @@ Les serveurs **SFTP**, **FTPS**, **FTP** (en clair, à éviter) et **S3** se rè
 
 L'étape attend la fin des traitements en cours. Elle est refusée si une copie virtuelle ou une version emploie le même original.
 
-**Restaurer** fait revenir l'original ; la bille orange disparaît. La copie archivée est gardée ou supprimée, au choix. Avec S3 Glacier, l'étape reste en
+**Restaurer** fait revenir l'original ; la bille orange disparaît. La copie archivée est gardée ou supprimée, au choix. Ces deux actions existent aussi
+en bouton sur la fiche du média (droit `assets.archive`). Avec S3 Glacier, l'étape reste en
 pause pendant les quelques heures de préparation.
+
+**Restaurer un extrait** ne rapatrie que le passage demandé, sans réencodage ; l'original entier reste archivé.
+
+- Début et fin en timecode ou en secondes, avec une marge au choix. Sur un subclip, laisser vide : ce sont ses points.
+- Lus en partie : MOV et MP4, MXF, MPEG-TS. Les autres formats, et les archives sans lecture partielle, sont lus en entier : le résultat
+  est le même, en plus long. Le détail du job donne les octets lus.
+- Coupe à l'image près quand chaque image est indépendante (ProRes, DNxHD, XAVC-I…). Sinon, l'extrait commence à l'image clé précédente.
+- Faire suivre par **Créer un asset**, sans quoi le fichier disparaît avec le job.
 
 #### TAMS
 

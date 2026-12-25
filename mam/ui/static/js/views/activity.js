@@ -4,7 +4,7 @@
 import { buildHash } from '../router.js';
 import { renderStats } from '../stats.js';
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
-import { SERVICE_LABELS, AUDIT_LABELS, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
+import { SERVICE_LABELS, AUDIT_LABELS, formatAgo, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
 import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
 import { tabbed } from '../tabs.js';
@@ -16,20 +16,14 @@ export const WORKER_LABELS = {
   transcoder: { name: 'Transcodage', role: 'vignettes, proxys H.264, formats pivot' },
   'search-sync': { name: 'Synchronisation de la recherche', role: 'mise à jour de l’index Elasticsearch' },
 };
-export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS', workflow: 'Moteur de workflows' };
+export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS', workflow: 'Moteur de workflows', 'mos-gateway': 'Conduites (MOS)' };
 const WORKER_STATES = {
   ok: { label: 'Actif', badge: 'ok' },
   late: { label: 'Sans nouvelles', badge: 'warn' },
   down: { label: 'Arrêté', badge: 'error' },
 };
 
-/** « il y a 8 s », « il y a 3 min », « jamais » (secondes écoulées, ou null). */
-export function formatAgo(seconds) {
-  if (seconds === null || seconds === undefined) return 'jamais';
-  if (seconds < 60) return `il y a ${Math.round(seconds)} s`;
-  if (seconds < 3600) return `il y a ${Math.round(seconds / 60)} min`;
-  return `il y a ${Math.round(seconds / 3600)} h`;
-}
+export { formatAgo };
 
 /** Libellé et couleur de l'état d'un worker. */
 export const workerState = (w) => WORKER_STATES[w.state] || WORKER_STATES.down;
@@ -78,10 +72,14 @@ export function systemRows(ready, system, searchDegraded) {
       load: w.instances ? `${w.busy} / ${w.threads} occupé${w.busy > 1 ? 's' : ''}` : '—', queues: w.queues, seen: formatAgo(w.last_seen_seconds) });
   }
   for (const x of system?.services || []) {
-    rows.push({ group: x.service === 'workflow' ? 'Traitement des médias' : 'Entrées et stockages', name: AUX_LABELS[x.service] || x.service,
+    rows.push({ group: x.service === 'workflow' ? 'Traitement des médias' : x.service === 'mos-gateway' ? 'Rédaction' : 'Entrées et stockages', name: AUX_LABELS[x.service] || x.service,
       badge: x.online ? 'ok' : 'warn', state: x.online ? 'En ligne' : 'Hors ligne' });
   }
-  const order = ['Base technique', 'Traitement des médias', 'Entrées et stockages'];
+  for (const n of system?.newsrooms || []) {
+    rows.push({ group: 'Rédaction', name: n.id, role: n.pending ? `${n.pending} message${n.pending > 1 ? 's' : ''} en attente d’envoi` : null,
+      badge: !n.connected ? 'error' : n.error ? 'warn' : 'ok', state: !n.connected ? 'Hors ligne' : n.error ? 'Échange refusé' : 'Reliée', seen: formatAgo(n.last_seen_seconds) });
+  }
+  const order = ['Base technique', 'Traitement des médias', 'Entrées et stockages', 'Rédaction'];
   return rows.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
 }
 
@@ -102,7 +100,8 @@ export function allAlerts({ ready, system, stats, searchDegraded }) {
   const down = systemRows(ready, null, searchDegraded).filter((r) => r.badge !== 'ok').map((r) => `${r.name} : ${r.state.toLowerCase()}.`);
   const online = system?.services.find((x) => x.service === 'workflow')?.online;
   const offline = (system?.services || []).filter((x) => !x.online && x.service !== 'workflow').map((x) => `${AUX_LABELS[x.service] || x.service} : hors ligne.`);
-  return [...down, ...(system ? workerSummary(system).alerts : []), ...offline, ...(stats ? workflowAlerts(stats, online) : [])];
+  const newsrooms = (system?.newsrooms || []).filter((n) => !n.connected).map((n) => `Rédaction ${n.id} : hors ligne. Les messages attendent son retour.`);
+  return [...down, ...(system ? workerSummary(system).alerts : []), ...offline, ...newsrooms, ...(stats ? workflowAlerts(stats, online) : [])];
 }
 
 function ffmpegMeter(f, accel) {

@@ -1087,6 +1087,9 @@ class Workflow(Base):
     graph: Mapped[dict] = mapped_column(JSON)                   # {"nodes": [{id, brick, params, x, y}], "edges": [{from, port, to}]}
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # Workflow interne d'un bouton de Theia (mam.api.archive_routes) : absent des listes, non modifiable ; ses jobs
+    # s'exécutent avec les droits de la personne qui a cliqué. NULL : workflow ordinaire.
+    builtin: Mapped[str | None] = mapped_column(String(32), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -1278,5 +1281,80 @@ class AirEvent(Base):
     duration: Mapped[float | None] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16))                       # aired | partial | failed
     source: Mapped[str | None] = mapped_column(String(400))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Rundown(Base):
+    """Conduite tenue par la salle de rédaction (NCS) et reçue par MOS (mam.mos). Theia n'en change jamais l'ordre."""
+
+    __tablename__ = "rundowns"
+    __table_args__ = (UniqueConstraint("ncs_id", "ro_id", name="uq_rundowns_ncs_ro"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    ncs_id: Mapped[str] = mapped_column(String(128))
+    ro_id: Mapped[str] = mapped_column(String(128))
+    slug: Mapped[str] = mapped_column(String(255), default="")
+    channel: Mapped[str | None] = mapped_column(String(128))
+    starts_at: Mapped[str | None] = mapped_column(String(40))             # texte du NCS (heure locale de la rédaction, sans fuseau)
+    duration: Mapped[str | None] = mapped_column(String(40))
+    ready: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    stories: Mapped[list] = mapped_column(JSON, default=list)             # [{id, slug, num, text, items: [{id, slug, obj, mos, channel, dur}]}]
+    sent: Mapped[dict] = mapped_column(JSON, default=dict)                # derniers états annoncés au NCS, par élément
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class MosMessage(Base):
+    """Message MOS à envoyer, gardé jusqu'à l'accusé de réception du NCS. `id` sert de messageID."""
+
+    __tablename__ = "mos_queue"
+    __table_args__ = (Index("ix_mos_queue_next", "ncs_id", "port", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ncs_id: Mapped[str] = mapped_column(String(128))
+    port: Mapped[str] = mapped_column(String(8))                          # lower | upper
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MosObject(Base):
+    """Objet déjà annoncé aux NCS : seuls les changements sont renvoyés, et la suppression après celle du média."""
+
+    __tablename__ = "mos_objects"
+
+    obj_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column()
+    print: Mapped[str] = mapped_column(String(64))
+
+
+class ChunkedUpload(Base):
+    """Envoi par morceaux en cours (mam.api.chunked_uploads) ; l'identifiant devient celui du média."""
+
+    __tablename__ = "chunked_uploads"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(255))
+    filename: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    part_size: Mapped[int] = mapped_column(Integer)
+    s3_id: Mapped[str] = mapped_column(String(1024))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MosPlaceholder(Base):
+    """Vidéo demandée par un journaliste avant d'exister (mosObjCreate) ; `asset_id` une fois le média associé."""
+
+    __tablename__ = "mos_placeholders"
+
+    obj_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    ncs_id: Mapped[str] = mapped_column(String(128))
+    slug: Mapped[str] = mapped_column(String(255))
+    duration: Mapped[float | None] = mapped_column(Float)
+    description: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(128))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

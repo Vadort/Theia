@@ -7,7 +7,8 @@
 # À lancer sur CHAQUE nœud. Le rôle du nœud (manager, premier worker, worker) est déduit de ses adresses IP
 # (ou de --node). Les ports du Swarm (2377/tcp, 7946/tcp+udp, 4789/udp) ne sont ouverts qu'aux autres nœuds ;
 # SSH (22/tcp) sur les workers depuis le manager seulement ; interface (MAM_HTTP_PORT, 8000) et Grafana
-# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) sur le premier worker.
+# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) et MOS
+# (10540-10541/tcp, conduites de la rédaction) sur le premier worker.
 # --https (production, Traefik ; automatique si scripts/install.sh --https a été choisi) : 80/tcp et 443/tcp sur le
 # manager seulement, à la place de l'interface et de Grafana (plus 3000 et 8443/tcp si accès par IP : MAM_HOST_IPS).
 # N'active jamais ufw et ne retire aucune règle. Retour arrière : sudo ufw status numbered ; sudo ufw delete N.
@@ -110,7 +111,7 @@ if [ $HTTPS -eq 1 ]; then
 else
   RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
 fi
-[ "$NODE" = "${WORKERS[0]}" ] && RULES+=("$LAN 9000:9003 udp srt-ingest")
+[ "$NODE" = "${WORKERS[0]}" ] && RULES+=("$LAN 9000:9003 udp srt-ingest" "$LAN 10540:10541 tcp mos-redaction")
 
 echo
 echo "Nœud : $NODE — $ROLE"

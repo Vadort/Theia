@@ -203,15 +203,17 @@ def logout(principal: Annotated[Principal, Depends(get_session_principal)], db: 
 class MeOut(UserOut):
     capabilities: list[str] = Field(default_factory=list, description="droits effectifs sur les outils et les actions "
                                     "(mam.capabilities : directs et hérités des groupes ; tous pour un administrateur)")
+    rundowns: bool = Field(False, description="lien avec la conduite de la rédaction (MOS) activé : page Conduites proposée")
 
 
 @router.get("/auth/me", response_model=MeOut)
 def me(principal: Annotated[Principal, Depends(get_principal)], db: Annotated[Session, Depends(get_db)]) -> MeOut:
     """Compte connecté : identité, rôle administrateur, changement de mot de passe exigé, droits sur les outils et
     les actions."""
+    from mam import mos
     from mam.permissions import effective_capabilities
     return MeOut.model_validate(principal.user).model_copy(
-        update={"capabilities": sorted(effective_capabilities(db, principal.user))})
+        update={"capabilities": sorted(effective_capabilities(db, principal.user)), "rundowns": bool(mos.get_config(db)["enabled"])})
 
 
 @router.get("/auth/sessions", response_model=list[SessionOut])

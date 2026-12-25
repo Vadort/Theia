@@ -1,0 +1,22 @@
+{
+  "manifestVersion": 5,
+  "id": "org.theia.premiere",
+  "name": "Theia",
+  "version": "1.0.0",
+  "main": "index.html",
+  "host": { "app": "premierepro", "minVersion": "25.6.0" },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "theia",
+      "label": { "default": "Theia" },
+      "minimumSize": { "width": 280, "height": 320 },
+      "preferredDockedSize": { "width": 340, "height": 560 },
+      "preferredFloatingSize": { "width": 380, "height": 640 }
+    }
+  ],
+  "requiredPermissions": {
+    "network": { "domains": ["http://localhost:8000"] },
+    "localFileSystem": "fullAccess"
+  }
+}

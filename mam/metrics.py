@@ -68,7 +68,7 @@ GPU = {key: Gauge(f"mam_gpu_{name}", text, ["node", "gpu", "model"], multiproces
 # Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
 WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
-                        "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "unarchive", "ocr",
+                        "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "restore_part", "unarchive", "ocr",
                         "tams_send", "tams_import")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
                          "(done, failed, retry, cancelled)", ["kind", "outcome"])
@@ -289,7 +289,25 @@ class StateCollector:
                                "(absent : service non déployé)")
         if beat:
             hb.add_metric([], max(0.0, now - float(beat)))
-        return [tasks, stale, oldest, slots, hb]
+        return [tasks, stale, oldest, slots, hb, *self._newsrooms(now)]
+
+    def _newsrooms(self, now: float) -> list:
+        """Lien MOS avec les rédactions (mam.mos_gateway) ; non activé : mesures décrites, sans valeur."""
+        from mam import mos_gateway
+        state = mos_gateway.read_status(self.r)
+        beat = GaugeMetricFamily("mam_mos_heartbeat_age_seconds", "Âge du dernier signal de la passerelle MOS (absent : lien non activé)")
+        up = GaugeMetricFamily("mam_mos_connected", "Rédaction reliée par MOS (1) ou non (0)", labels=["ncs"])
+        waiting = GaugeMetricFamily("mam_mos_pending_messages", "Messages MOS en attente d'envoi, par rédaction", labels=["ncs"])
+        seen = GaugeMetricFamily("mam_mos_last_exchange_age_seconds", "Âge du dernier échange avec la rédaction", labels=["ncs"])
+        if state and state.get("enabled"):
+            beat.add_metric([], max(0.0, now - state["at"]))
+            for n in state["ncs"]:
+                up.add_metric([n["id"]], int(n["open"] > 0 and mos_gateway.online(state)))
+                waiting.add_metric([n["id"]], n["pending"])
+                last = max((x for x in (n.get("in"), n.get("out")) if x), default=None)
+                if last:
+                    seen.add_metric([n["id"]], max(0.0, now - last))
+        return [beat, up, waiting, seen]
 
     def _postgres(self, now: float) -> list:
         from sqlalchemy import func, select, text
@@ -370,7 +388,7 @@ class StateCollector:
             obj_limit = GaugeMetricFamily("mam_object_storage_limit_bytes", "Limite d'espace des médias (MINIO_MAX_SIZE ; "
                                           "0 : sans limite)")
             obj_limit.add_metric([], get_settings().minio_max_bytes)
-            workflows = self._workflow_metrics(db, now) + self._backup_metrics(db, now)
+            workflows = self._workflow_metrics(db, now) + self._backup_metrics(db, now) + self._antenna_metrics(db, now)
             catalog = self._catalog_metrics(db, now)          # en dernier : un échec n'affecte pas les mesures ci-dessus
         return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age,
                 obj_used, obj_limit, *workflows, *catalog]
@@ -428,6 +446,39 @@ class StateCollector:
             log.warning("métriques des workflows indisponibles : %s", exc, extra={"event": "metrics_workflow_failed"})
             return []
 
+
+    def _antenna_metrics(self, db, now: float) -> list:
+        """Conduites de la rédaction (mam.mos) et passages à l'antenne lus dans les journaux du playout (mam.airlog)."""
+        from sqlalchemy import func, select
+
+        from mam import mos
+        from mam.models import AirEvent, MosPlaceholder, Rundown
+        try:
+            with db.begin_nested():
+                rundowns = GaugeMetricFamily("mam_rundowns", "Conduites reçues de la rédaction")
+                videos = GaugeMetricFamily("mam_rundown_videos", "Vidéos de Theia dans les conduites, par état (ready, processing, "
+                                           "archived, missing, waiting, unknown)", labels=["state"])
+                wanted = GaugeMetricFamily("mam_rundown_wanted_videos", "Vidéos demandées par la rédaction, sans média associé")
+                cfg = mos.get_config(db)
+                if cfg["enabled"]:
+                    rows = list(db.scalars(select(Rundown)))
+                    items = [i["obj"] for r in rows for _, i in mos.own_items(r, cfg["mos_id"])]
+                    states, counts = mos.resolve(db, items), dict.fromkeys(("ready", "processing", "archived", "missing", "waiting", "unknown"), 0)
+                    for obj in items:
+                        counts[states[obj]["state"] if obj else "unknown"] += 1
+                    rundowns.add_metric([], len(rows))
+                    for state, n in counts.items():
+                        videos.add_metric([state], n)
+                    wanted.add_metric([], db.scalar(select(func.count()).select_from(MosPlaceholder).where(MosPlaceholder.asset_id.is_(None))) or 0)
+                aired = GaugeMetricFamily("mam_air_events_24h", "Passages à l'antenne des dernières 24 h lus dans les journaux du playout, "
+                                          "par état (aired, partial, failed)", labels=["status"])
+                since = datetime.fromtimestamp(now - 86400, timezone.utc)
+                for status, n in db.execute(select(AirEvent.status, func.count()).where(AirEvent.started_at >= since).group_by(AirEvent.status)):
+                    aired.add_metric([status], n)
+            return [rundowns, videos, wanted, aired]
+        except Exception as exc:
+            log.warning("métriques des conduites indisponibles : %s", exc, extra={"event": "metrics_antenna_failed"})
+            return []
 
     def _backup_metrics(self, db, now: float) -> list:
         """Sauvegardes planifiées de la base et réplique PostgreSQL (mam.dbbackup) ; réplique absente : non publiée."""

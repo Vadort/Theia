@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -1385,7 +1386,7 @@ class MediaRunner:
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
-                   "restore": self._restore, "unarchive": self._unarchive, "ocr": self._ocr,
+                   "restore": self._restore, "restore_part": self._restore_part, "unarchive": self._unarchive, "ocr": self._ocr,
                    "tams_send": self._tams_send, "tams_import": self._tams_import}.get(kind)
         try:
             if handler is None:
@@ -2373,6 +2374,148 @@ class MediaRunner:
             with open(local, "rb") as fh:
                 self._put(job_id, p["dest_key"], fh, p.get("mime") or "application/octet-stream")
         return {"size": size}
+
+    def _restore_part(self, job_id, p: dict) -> dict:
+        """Extrait [start, end] (secondes) d'un original, archivé à distance (`target_id`, `path`) ou lisible (`source_key`), recopié
+        sans réencodage. Archive : seuls l'index et les octets utiles sont lus (mam.partial_restore)."""
+        from mam import partial_restore as pr
+        from mam.workflows import transfer
+        a, b = float(p["start"]), float(p["end"])
+        ext = (p.get("ext") or "mov").lower()
+        with self.workspace() as work:
+            local, piece = os.path.join(work, f"original.{ext}"), os.path.join(work, f"morceau.{ext}")
+            if not p.get("target_id"):
+                self._fetch(job_id, p["source_key"], local, 0, 60, shared=False)
+                size = read = os.path.getsize(local)
+                src, start, end, why = local, a, b, None
+                with open(local, "rb") as fh:
+                    kind = pr.kind_of(fh.read(1024))
+            else:
+                with self.session() as db:
+                    target = transfer.get_target(db, p["target_id"])
+                if target is None:
+                    raise JobFailed("destination de l'archive supprimée (Paramètres → Destinations)")
+                self._step(job_id, f"lecture de l'index sur « {target['name']} »", 0)
+                try:
+                    with transfer.connect(target) as remote:
+                        src, start, end, size, read, kind, why = self._part(job_id, p, remote, local, piece, a, b)
+                except transfer.ColdObject as exc:
+                    return {"cold": True, "message": str(exc)}
+                except transfer.TransferError as exc:
+                    raise JobFailed(str(exc)) from None
+            info = self._probe(src) or {}
+            if not any(s.get("codec_type") in ("video", "audio") for s in info.get("streams") or []):
+                raise JobFailed("original illisible : aucune piste image ou son")
+            if kind in ("ts", "ps"):
+                from mam.clip_source import prepare
+                start, end = prepare(src, [start, end], lambda args: self._ff(job_id, args), self._probe)
+            out, name = self._cut(job_id, work, src, info, start, end, a, kind)
+            made = self._probe(out)
+            got = self._seconds(made) or 0
+            if got < (end - start) - 0.5:
+                raise JobFailed(f"extrait incomplet : {got:.1f} s sur {end - start:.1f} s (l'extrait dépasse-t-il la fin du média ?)")
+            size_out = os.path.getsize(out)
+            self._step(job_id, "enregistrement de l'extrait", 95)
+            key = f"{os.path.splitext(p['output_key'])[0]}.{name}"
+            mime = {"mov": "video/quicktime", "mp4": "video/mp4", "mxf": "application/mxf", "mkv": "video/x-matroska", "ts": "video/mp2t"}[name]
+            with open(out, "rb") as fh:
+                self._put(job_id, key, fh, mime, keep=out)
+        return {"file": {"key": key, "size": size_out, "ext": name, "mime": mime, "duration": got, "label": "extrait",
+                         "name": f"{os.path.splitext(p.get('filename') or 'extrait')[0]}.{name}"},
+                "read": read, "total": size, **({"whole": why} if why else {})}
+
+    def _part(self, job_id, p: dict, remote, local: str, piece: str, a: float, b: float) -> tuple:
+        """(fichier, début et fin de l'extrait dans ce fichier, taille de l'original, octets lus, format, raison d'une lecture entière)."""
+        from mam import partial_restore as pr
+        beat = self._beat(job_id)
+        size = remote.size(p["path"])
+        if p.get("size") and size != p["size"]:
+            raise JobFailed(f"archive différente de l'original archivé ({size} octets au lieu de {p['size']})")
+
+        class Writer:
+            def __init__(self, fh):
+                self.fh = fh
+
+            def write(self, data):
+                beat()
+                return self.fh.write(data)
+        kind = None
+        with pr.Sparse(local, size, lambda at, n, fh: remote.get_range(p["path"], at, n, Writer(fh))) as src:
+            try:
+                kind = pr.kind_of(src.bytes(0, 1024))
+                self._step(job_id, "lecture de l'extrait dans l'archive", 10)
+                if kind == "mov":
+                    pr.mov_ranges(src, a, b)
+                    return local, a, b, size, src.read, kind, None
+                if kind == "mxf":                        # pas de liste de montage en MXF : l'extrait commence à l'image clé
+                    return local, pr.mxf_ranges(src, a, b), b, size, src.read, kind, None
+                if kind in ("ts", "ps"):
+                    return (*self._stream_part(src, piece, float(p.get("duration") or 0), a, b), size, src.read, kind, None)
+                raise pr.Whole("format sans index connu")
+            except pr.Whole as exc:
+                why = str(exc)
+            except (IndexError, ValueError, struct.error) as exc:
+                why = f"index illisible ({type(exc).__name__})"
+            self._step(job_id, f"lecture du fichier entier : {why}", 15)
+            log.info("restauration partielle impossible, fichier entier lu : %s", why, extra={"event": "partial_restore_whole", "path": p["path"]})
+            step = 64 * 1024 * 1024
+            for at in range(0, size, step):
+                src.need([(at, at + step)])
+                self._step(job_id, progress=15 + 55 * min(1, (at + step) / max(1, size)))
+            return local, a, b, size, src.read, kind, why
+
+    def _stream_part(self, src, piece: str, duration: float, a: float, b: float) -> tuple[str, float, float]:
+        from mam import partial_restore as pr
+
+        def span(x: int, y: int) -> tuple[float, float] | None:
+            src.need([(x, y)])
+            with open(piece, "wb") as out:
+                src.file.seek(x)
+                left = y - x
+                while left and (data := src.file.read(min(left, 4 * 1024 * 1024))):
+                    out.write(data)
+                    left -= len(data)
+            f = (self._probe(piece) or {}).get("format") or {}
+            try:
+                return float(f["start_time"]), float(f["start_time"]) + float(f["duration"])
+            except (KeyError, TypeError, ValueError):
+                return None
+        head = span(0, min(src.size, 4 * 1024 * 1024))
+        if head is None:
+            raise pr.Whole("début du flux illisible")
+        origin, last = head[0], [0.0]
+
+        def probe(x: int, y: int):
+            got = span(x, y)
+            if got is None or got[0] < origin:           # horodatages remis à zéro au milieu
+                return None
+            last[0] = got[0] - origin
+            return got[0] - origin, got[1] - origin
+        pr.stream_piece(src.size, duration, a, b, probe)
+        return piece, a - last[0], b - last[0]
+
+    def _cut(self, job_id, work: str, src: str, info: dict, start: float, end: float, wanted: float, kind: str | None) -> tuple[str, str]:
+        """Recopie sans réencodage, dans le format d'origine si possible, sinon MOV puis Matroska. Timecode de l'extrait gardé."""
+        from mam.transcoder.ffmpeg import FFmpegError
+        from mam.workflows.media_ops import frames_to_tc, probe_fps, probe_tc, tc_to_frames
+        tc, fps, args = probe_tc(info), probe_fps(info), []
+        begin = start if kind not in ("ts", "ps") else wanted
+        if tc and fps:
+            args = ["-timecode", frames_to_tc(tc_to_frames(tc, fps) + round(begin * fps), fps)]
+        first = os.path.splitext(src)[1].lstrip(".")
+        names = [n for n in dict.fromkeys((first if first in ("mov", "mp4", "mxf") else "ts" if kind == "ts" else "mov", "mov", "mkv"))]
+        muxers = {"mov": "mov", "mp4": "mp4", "mxf": "mxf", "mkv": "matroska", "ts": "mpegts"}
+        for name in names:
+            dst = os.path.join(work, f"extrait.{name}")
+            try:
+                self._ff(job_id, ["-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-map", "0:v?", "-map", "0:a?", "-c", "copy",
+                                  *(args if name != "ts" else []), "-f", muxers[name], dst], end - start, 75, 94)
+                if os.path.getsize(dst):
+                    return dst, name
+            except FFmpegError as exc:
+                error = exc
+                log.info("extrait impossible en %s : format suivant", name, extra={"error": str(exc)[:200]})
+        raise JobFailed(f"extrait impossible à recopier : {error}")
 
     def _unarchive(self, job_id, p: dict) -> dict:
         """Copie archivée supprimée APRÈS le retour de l'original, enregistré en base (« Restaurer » sans garder la

@@ -114,9 +114,9 @@ def run_clip(run: WorkflowRun) -> dict | None:
 
 
 def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key: str, triggered_by: str,
-               started_by: uuid.UUID | None = None, clip: dict | None = None) -> WorkflowRun:
+               started_by: uuid.UUID | None = None, clip: dict | None = None, graph: dict | None = None) -> WorkflowRun:
     """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant. `clip` :
-    exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
+    exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement. `graph` : à la place de celui du workflow (boutons)."""
     from mam.encode_profiles import expand_graph
     from mam.projects import not_sendable
     from mam.subclips import clip_of
@@ -126,7 +126,8 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
     if own is not None:                                  # média enfant : toujours limité à son segment
         clip = {"id": str(own.id), "title": asset.title, "tc_in": own.tc_in, "tc_out": own.tc_out}
     clip = clip or {}
-    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=expand_graph(db, workflow.graph),
+    graph = graph or workflow.graph
+    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=expand_graph(db, graph),
                       asset_id=asset.id if asset else None,
                       folder_id=(asset.folder_id or NO_FOLDER) if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
                       started_by=started_by, status="pending", current_step=0,
@@ -134,8 +135,8 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
                       clip_in=clip.get("tc_in"), clip_out=clip.get("tc_out"))
     db.add(run)
     db.flush()
-    start = trigger_node(workflow.graph)
-    for node_id in successors(workflow.graph, start["id"]) if start else []:
+    start = trigger_node(graph)
+    for node_id in successors(graph, start["id"]) if start else []:
         _add_step(db, run, node_id, start["id"])
     db.flush()
     _release_joins(db, run)
@@ -446,8 +447,11 @@ def _label(brick: str) -> str:
     return ACTIONS[brick][0].label if brick in ACTIONS else brick
 
 
-def _owner(db: Session, wf: Workflow) -> Principal:
-    user = db.get(User, wf.owner_id) if wf.owner_id else None
+def _owner(db: Session, wf: Workflow, run: WorkflowRun | None = None) -> Principal:
+    owner = run.started_by if wf.builtin and run is not None else wf.owner_id
+    user = db.get(User, owner) if owner else None
+    if wf.builtin and (user is None or not user.is_active):
+        raise BrickError("le compte qui a lancé ce job est supprimé ou désactivé")
     if user is None or not user.is_active:
         raise BrickError("le compte propriétaire du workflow est supprimé ou désactivé : réenregistrez le workflow "
                          "avec un compte actif")
@@ -510,7 +514,7 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
         started = time.monotonic()
         label = brick if brick in ACTIONS else "other"         # étiquette bornée (briques connues)
         try:
-            principal = _owner(db, wf)
+            principal = _owner(db, wf, run)
             asset = db.get(Asset, run.asset_id) if run.asset_id else None
             if run.status == "pending":
                 run.status, run.started_at = "running", now

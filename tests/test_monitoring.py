@@ -101,7 +101,7 @@ def test_generated_files_are_up_to_date():
     r = subprocess.run([sys.executable, str(MON / "build_dashboards.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert set(boards()) == {"mam-overview", "mam-containers", "mam-api", "mam-queues", "mam-video", "mam-indexing",
-                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog", "mam-traces", "mam-traefik"}
+                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog", "mam-traces", "mam-traefik", "mam-newsroom"}
 
 
 def test_no_kubernetes_metric_and_mam_metrics_exist():

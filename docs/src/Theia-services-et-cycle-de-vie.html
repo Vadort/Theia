@@ -301,7 +301,7 @@ footer{font-size:8.5pt}
     <!-- services sans échange avec les autres workers -->
     <rect x="20" y="872" width="1160" height="54" rx="12" fill="none" stroke="var(--line)" stroke-width="1.5"/>
     <text x="36" y="894"><tspan font-weight="600">guardian</tspan> : interroge l'api, relit les originaux, prévient si Theia s'arrête (worker)   ·   <tspan font-weight="600">db-backup</tspan> : copie locale et restauration de la base (Swarm)</text>
-    <text x="36" y="914"><tspan font-weight="600">postgres-replica</tspan> : copie continue de la base sur un worker, prend le relais si PostgreSQL tombe   ·   <tspan font-weight="600">traefik</tspan> : HTTPS 443 (Swarm, production)</text>
+    <text x="36" y="914"><tspan font-weight="600">postgres-replica</tspan> : copie continue de la base sur un worker, prend le relais si PostgreSQL tombe   ·   <tspan font-weight="600">traefik</tspan> : HTTPS 443 (Swarm)   ·   <tspan font-weight="600">mos-gateway</tspan> : rédaction (MOS)</text>
     </g>
   </svg>
   </div>
@@ -708,6 +708,9 @@ const R=[
 ["Intégrité des médias","GET|PUT /settings/fixity · POST /settings/fixity/files"],
 ["Sauvegardes de la base","GET|PUT /settings/db-backup · POST /settings/db-backup/run · DELETE /settings/db-backup/backups/{id}"],
 ["Restauration de la base (aperçu, échange, retour arrière)","GET|POST /settings/db-backup/restore · POST /settings/db-backup/restore/upload · /apply · /cancel · /revert · DELETE /settings/db-backup/restore/previous/{name}"],
+["Conduites (MOS)","GET /rundowns · GET /rundowns/{id} · GET /rundowns/media · PUT|DELETE /rundowns/wanted/{obj_id} · GET|PUT /settings/mos"],
+["Archiver, restaurer (fiche)","GET|POST /assets/{id}/archive"],
+["Envoi par morceaux, panneau Premiere","POST /uploads · GET|DELETE /uploads/{id} · PUT /uploads/{id}/parts/{n} · POST /uploads/{id}/complete · GET /integrations/premiere.ccx"],
 ["Audit et système","GET /audit · GET /audit/retention · GET /system/workers · GET /health · GET /ready · GET /docs"]
 ];
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -754,6 +757,7 @@ const MX=[
 ["transcoder et transcoder-extra","É : derivatives (status, attempts, progress par UPDATE direct, taille, dimensions, encodeur), ingest_recordings (live_status, segments), send_jobs (claim conditionnel, heartbeat, progress, rapport), workflow_media_jobs (claim conditionnel, detail « en attente… » / « en action », progress, résultat), workflow_watch_files (watch folders des workflows : vu, stable, importé), assets (import d'un watch folder, archive) · L : assets, app_settings (pivot, contrôle PAD, destinations, variables)","BLMOVE mam:q:derive (+ mam:q:derive-live pour transcoder seul) ; baux ZADD mam:ffmpeg:slots (+ :live, :node:<nœud>) renouvelés toutes les 20 s ; HSET mam:accel (statut NVENC/OpenCL/CUDA) ; enqueue waveform","GetObject originals/<id> → volume de travail ; PutObject derivatives/<id>/<type>.<ext> et live/<rec>/seg_*.m4s ; DeleteObject ancien dérivé, segments live remplacés","→ ffmpeg-launcher :8090 (POST /jobs NDJSON, DELETE /jobs/{id}, GET /capacity, /nvenc, /opencl, /cuda ; attente sur 429) · É /storages/<ply>/.theia-send-<id> (envois) · volume ffmpeg-work"],
 ["workflow (moteur, plusieurs réplicas)","L : workflows, workflow_runs, workflow_steps (prêtes, FOR UPDATE SKIP LOCKED), assets, folders, droits du propriétaire · É : workflow_steps (status, output, next_attempt_at), workflow_runs, workflow_media_jobs (INSERT), assets (métadonnées, dossier, marqueurs), asset_transcripts, send_jobs, audit_events · DELETE des fichiers de travail après JOBS_RETENTION_DAYS","mam:workflow:heartbeat, mam:alerts ; aucune file : la base est la file","DeleteObject workflow/<job>/… (nettoyage par lots de 200) ; rapports joints","→ hôtes externes autorisés (Appel d'API, notifications) ; aucun FFmpeg, aucun montage"],
 ["db-backup (Swarm, nœud de la base)","pg_dump complet, relu avant d'être gardé · L : app_settings (planification) · É : db_backups","aucune file","aucun accès","É /srv/DB_PGSQL/BACKUP de l'hôte (DB_BACKUP_HOST_ROOT), dossier réservé, lisible avec sudo ; en Compose, même travail fait par le transcoder"],
+["mos-gateway (premier worker)","É : rundowns, mos_queue, mos_objects, mos_placeholders · L : app_settings (rédactions), assets","É mam:mos:status (état des liaisons)","aucun accès","←→ rédaction : MOS 2.8 en TCP 10540 et 10541, adresses déclarées seulement"],
 ["guardian (worker)","L : users, app_settings, assets, asset_versions · É : file_checks","aucun accès","L : originaux, lus en entier pour leur empreinte","→ api :8000 /ready · → serveur de courriel ou salon Matrix ; L stockages SMB/NFS (lecture seule)"],
 ["script-proxy","aucun accès","aucun accès","aucun accès","← conteneurs Script (réseau mam-script-egress) ; → hôtes autorisés uniquement, jamais les services internes"],
 ["ffmpeg-launcher (1 par hôte)","aucun accès","aucun accès","aucun accès","← transcoder (HTTP Bearer LAUNCHER_TOKEN) · → Docker Engine par /var/run/docker.sock : create, start, logs (stdout -progress), wait, kill, remove ; nettoyage des orphelins périodique"],

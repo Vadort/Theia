@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +14,7 @@ from mam.auth import Principal
 from mam.models import Asset, Derivative, DerivativeStatus, Folder, Storage, WorkflowMediaJob
 from mam.permissions import Right
 from mam.storage_refs import shared_by_others
-from mam.workflows import transfer
+from mam.workflows import media, transfer
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext,
                                   _check_right, _require_asset, _text_param, render_template, require_indexed, template_errors)
 from mam.workflows.media_bricks import SOURCES_FILE, await_job, deposit_targets, safe_name, source_file
@@ -272,6 +273,101 @@ def _run_restore(ctx: StepContext) -> dict:
     return {"restored": True, "message": f"original restauré depuis {a.get('target')}"}
 
 
+def _validate_restore_part(db: Session, principal: Principal, params: dict) -> dict:
+    errors: dict = {}
+    out: dict = {}
+    for key in ("start", "end", "filename"):
+        try:
+            out[key] = _text_param(params, key, False, 300)
+        except BrickInvalid as exc:
+            errors.update(exc.errors)
+    _templates(params, ("start", "end", "filename"), errors)
+    if bool(out.get("start")) != bool(out.get("end")):
+        errors["end" if out.get("start") else "start"] = "indiquez le début et la fin, ou aucun des deux (subclip)"
+    for key in ("start", "end"):
+        if out.get(key) and "{" not in out[key] and key not in errors and not POINT_RE.fullmatch(out[key].strip()):
+            errors[key] = "timecode attendu HH:MM:SS:II, ou un nombre de secondes"
+    try:
+        out["handles"] = float(params.get("handles") or 0)
+    except (TypeError, ValueError):
+        out["handles"] = -1
+    if not 0 <= out["handles"] <= 60:
+        errors["handles"] = "entre 0 et 60 secondes"
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+POINT_RE = re.compile(r"\d{1,2}:\d{2}:\d{2}([:;]\d{2}|[.,]\d+)?|\d+([.,]\d+)?")
+
+
+def _point(text: str, asset: Asset) -> float:
+    """Secondes depuis le début du média : timecode compté depuis le début du fichier (celui affiché par Theia), ou secondes."""
+    from mam.workflows.media_ops import probe_fps, tc_to_frames
+    text = text.strip()
+    if not POINT_RE.fullmatch(text):
+        raise BrickError(f"point « {text} » illisible (attendu HH:MM:SS:II, ou un nombre de secondes)")
+    if ":" not in text:
+        return float(text.replace(",", "."))
+    parts = re.split("[:;]", text)
+    if len(parts) == 4:
+        fps = probe_fps(asset.media_metadata or {}) or 25.0
+        try:
+            return tc_to_frames(text, fps) / fps
+        except ValueError as exc:
+            raise BrickError(str(exc)) from None
+    h, m, s = parts
+    return int(h) * 3600 + int(m) * 60 + float(s.replace(",", "."))
+
+
+def _run_restore_part(ctx: StepContext) -> dict:
+    """Extrait de l'original recopié sans réencodage dans un fichier de travail ; l'original reste archivé."""
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    out = dict(ctx.output or {})
+    if out.get("media_job") is None:
+        begin, end = (render_template(ctx.params.get(k) or "", ctx) for k in ("start", "end"))
+        if begin and end:
+            offset = float(ctx.clip["tc_in"]) if ctx.clip and asset.subclip_id is not None else 0.0      # points comptés dans le subclip
+            a, b = offset + _point(begin, asset), offset + _point(end, asset)
+        elif ctx.clip:
+            a, b = float(ctx.clip["tc_in"]), float(ctx.clip["tc_out"])
+        else:
+            raise BrickError("indiquez le début et la fin de l'extrait, ou lancez le workflow sur un subclip")
+        if b <= a:
+            raise BrickError("la fin de l'extrait doit être après son début")
+        owner = asset
+        if asset.subclip_id is not None and asset.subclip is not None:
+            owner = ctx.db.get(Asset, asset.subclip.asset_id) or asset
+        total, handles = owner.duration_seconds, float(ctx.params.get("handles") or 0)
+        if total and a >= total:
+            raise BrickError(f"l'extrait commence après la fin du média ({total:.1f} s)")
+        a, b = max(0.0, a - handles), min(b + handles, total or b + handles)
+        stem = render_template(ctx.params.get("filename") or "", ctx) or f"{os.path.splitext(asset.filename or asset.title)[0]}_extrait"
+        ext = os.path.splitext(owner.filename or "")[1].lstrip(".").lower()
+        params = {"start": round(a, 3), "end": round(b, 3), "duration": total, "ext": ext if ext.isalnum() and len(ext) < 8 else "mov",
+                  "output_key": f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.mov", "filename": safe_name(stem, "mov")}
+        archive = owner.archive or {}
+        if archive.get("kind") == "remote":
+            if transfer.get_target(ctx.db, archive["target_id"]) is None:
+                raise BrickError(f"destination de l'archive supprimée ({archive.get('target')}) : recréez-la dans Paramètres")
+            params.update(target_id=archive["target_id"], path=archive["path"], size=archive.get("size"))
+        else:
+            params["source_key"] = owner.storage_key
+        await_job(ctx, "restore_part", params, {"source": archive.get("target") or "original",
+                                                **({"cold_since": out["cold_since"]} if out.get("cold_since") else {})})
+    job = await_job(ctx, "restore_part", {})
+    r, p = job.result or {}, job.params or {}
+    if r.get("cold"):
+        raise Postpone(ctx.now + COLD_RETRY, {"media_job": None, "cold_since": out.get("cold_since") or ctx.now.isoformat(),
+                                              "detail": r.get("message"), "message": r.get("message")}, status="on_hold")
+    read, total = (r.get(k) or 0 for k in ("read", "total"))
+    return {"file": r["file"], "read_bytes": read, "total_bytes": total,
+            "vars": {"read": read, "total": total, "duration": r["file"].get("duration")},
+            "message": f"{(r['file'].get('duration') or 0):.1f} s extraites, {read / 1024 ** 2:.0f} Mo lus sur {total / 1024 ** 2:.0f} Mo"
+                       + (f" (fichier entier : {r['whole']})" if r.get("whole") and p.get("target_id") else "")}
+
+
 REMOTE_ACTIONS = {
     "delivery.send": (Brick("delivery.send", "action", "Livrer (SFTP / FTP / S3)",
                             "Envoie le fichier à une destination distante de Paramètres → Destinations (SFTP, FTPS, FTP, "
@@ -305,5 +401,17 @@ REMOTE_ACTIONS = {
                             "heures) et réessaie toutes les 30 min. Média non archivé : rien à faire.", "upload", "Médias",
                             (Param("keep_archive", "bool", "Garder la copie archivée", default=True),)),
                       _validate_restore, _run_restore),
+    "asset.restore_part": (Brick("asset.restore_part", "action", "Restaurer un extrait",
+                                 "Rapatrie seulement un passage de l'original archivé, sans lire tout le fichier ni réencoder. Sur un subclip, "
+                                 "l'extrait est le subclip lui-même. L'original reste archivé ; la suite du workflow reçoit l'extrait (Créer un "
+                                 "asset, Transcoder, Livrer…). MOV, MP4, MXF, TS : lecture partielle ; autre format : fichier entier lu.",
+                                 "upload", "Médias",
+                                 (Param("start", "template", "Début", help="HH:MM:SS:II depuis le début du média, ou secondes. Vide : le subclip."),
+                                  Param("end", "template", "Fin", help="Même format. Vide : le subclip."),
+                                  Param("handles", "number", "Marge avant et après (secondes)", default=0, min=0, max=60),
+                                  Param("filename", "template", "Nom du fichier (sans extension)", help="Vide : nom du média suivi de « _extrait ». "
+                                        + TEMPLATE_HELP)),
+                                 produces=(("read", "octets lus dans l'archive"), ("total", "taille de l'original (octets)"), ("duration", "durée de l'extrait (s)"))),
+                           _validate_restore_part, _run_restore_part),
 }
 ACTIONS.update(REMOTE_ACTIONS)

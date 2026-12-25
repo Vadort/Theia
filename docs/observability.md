@@ -17,9 +17,9 @@ Tout est installé par défaut par `scripts/install.sh`, en Compose comme en Swa
 ## Alertes
 
 <a id="supervision-alertes"></a>
-36 alertes sont fournies (`deploy/monitoring/rules/`) : service ou dépendance injoignable, erreurs et lenteurs de l'API, tâches
+38 alertes sont fournies (`deploy/monitoring/rules/`) : service ou dépendance injoignable, erreurs et lenteurs de l'API, tâches
 bloquées ou en retard, échecs FFmpeg, stockage en erreur, processeur, mémoire ou disque saturés, certificat bientôt expiré, flux
-MXL anormal. Elles se consultent dans **Grafana → Alertes** ; chacune indique son tableau de bord et une requête de logs.
+MXL anormal, rédaction (MOS) coupée. Elles se consultent dans **Grafana → Alertes** ; chacune indique son tableau de bord et une requête de logs.
 
 ### Recevoir les alertes
 
@@ -130,6 +130,7 @@ Alertmanager et Jaeger restent internes. En Compose, un accès réseau à Grafan
 | FFmpeg | proxys, vignettes, pivots et travaux des workflows ; places occupées, durées, échecs ; pour chaque brique, attente et travail réel séparés |
 | Indexation, recherche et stockages | retards et état de chaque stockage |
 | Ingest | SRT et MXL : flux, débit, cadence, latence |
+| Rédaction et antenne | lien MOS, conduites et vidéos attendues, passages à l'antenne |
 | Dépendances | PostgreSQL et sa réplique, sauvegardes, Redis, Elasticsearch, MinIO |
 | Médiathèque | nombre, volume, durée, codecs, formats et résolutions des médias |
 | Traefik | certificat, trafic et erreurs (production HTTPS) |

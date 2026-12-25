@@ -37,6 +37,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
   workflow ──── étapes prêtes (PostgreSQL) ──▶ actions, travaux pour le transcoder, API externes, alertes
   ingest ◀───── SRT/UDP 9000-9003 (émetteurs) ; MXL (/dev/shm/mxl, même serveur) ──▶ file « index »
+  mos-gateway ◀──▶ rédaction (MOS, 10540 et 10541) ; conduites dans PostgreSQL, affichées par l'api
   guardian ──── interroge l'API, relit les originaux ──▶ message aux administrateurs
   api, indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif)
 ```
@@ -51,6 +52,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
 | [`script-proxy`](#script-proxy) | filtre l'accès réseau des scripts | un |
 | [`search-sync`](#search-sync) | tient l'index de recherche à jour | plusieurs possibles |
 | [`ingest`](#ingest) | reçoit les directs SRT et MXL | **un seul** |
+| [`mos-gateway`](#mos-gateway) | échange les conduites avec la rédaction (MOS) | **un seul** |
 | [`storage-mounter`](#storage-mounter) | monte les partages SMB / NFS | un par serveur |
 | [`guardian`](#guardian) | surveille Theia et l'intégrité des originaux | un |
 | [`db-backup`](#db-backup) | sauvegarde locale de la base (Swarm) | un |
@@ -198,6 +200,19 @@ L'index peut être reconstruit à tout moment : [api.md](api.md).
 
 Une seule instance, car elle tient les ports d'écoute.
 
+### mos-gateway
+
+**Échange avec le logiciel de rédaction**, par le protocole MOS 2.8.
+
+- Reçoit les conduites et chacun de leurs changements ; la page [Conduites](interface.md#conduites) les affiche.
+- Annonce à la rédaction les médias des dossiers choisis, et l'état de chaque vidéo d'une conduite : prête ou non.
+- Garde ses messages en base tant que la rédaction ne les a pas reçus : une coupure n'en perd aucun, et l'ordre est respecté.
+- N'accepte que les adresses déclarées dans **Paramètres → Échanges**. MOS n'a ni chiffrement ni mot de passe : réseau interne seulement.
+
+Une seule instance, car elle tient les ports d'écoute. Sans rédaction déclarée, elle ne fait rien.
+
+**Essayer sans rédaction** : `python scripts/simulators/nrcs.py --theia <adresse du serveur> --changes 20` joue une rédaction complète.
+
 ### storage-mounter
 
 **Monte les partages SMB et NFS** déclarés dans le menu Stockage et surveille leur état.
@@ -292,6 +307,7 @@ Docker les relance tout seuls. En attendant :
 | `transcoder`, `ffmpeg-launcher` | jobs en attente, jamais en échec pour cette raison |
 | `workflow` | les workflows s'arrêtent à la brique en cours, puis reprennent |
 | `search-sync` | les derniers changements manquent dans la recherche, puis arrivent |
+| `mos-gateway` | les conduites ne bougent plus ; tout est rattrapé au retour |
 | `ingest` | enregistrements interrompus ; l'interface le signale |
 | `storage-mounter` | les montages restent ; pas de nouveau stockage |
 | `elasticsearch` | la recherche passe par PostgreSQL |
@@ -313,6 +329,7 @@ Ces pannes ont été essayées pour de vrai : [scripts/pannes/RESULTS.md](../scr
 | 80, 443/tcp | `traefik` | interface et API en HTTPS (Swarm) |
 | 3000/tcp | Grafana | supervision (Swarm : par `traefik`) |
 | 9000-9003/udp | `ingest` | flux SRT |
+| 10540, 10541/tcp | `mos-gateway` | conduites MOS (Compose : en local par défaut) |
 | 9001/tcp | `minio` | console, en local seulement |
 
 **Sorties de Theia**
@@ -323,6 +340,7 @@ Ces pannes ont été essayées pour de vrai : [scripts/pannes/RESULTS.md](../scr
 | `api`, `indexer` | annuaire | LDAPS 636 ou StartTLS 389 |
 | `transcoder` | destinations | SFTP, FTP(S), S3, HTTP(S) pour TAMS |
 | `workflow`, `guardian` | courriel, Matrix, API déclarées | SMTP, HTTP(S) |
+| `mos-gateway` | rédaction | MOS 10540 et 10541 |
 | `script-proxy` | hôtes autorisés | HTTP(S) |
 
 Les mots de passe de ces liaisons sont chiffrés par `MAM_SECRET_KEY`.

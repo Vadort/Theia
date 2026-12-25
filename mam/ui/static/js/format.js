@@ -120,7 +120,8 @@ export const AUDIT_LABELS = {
   mxl_recording_stop_requested: 'Arrêt d’un enregistrement MXL demandé', mxl_domain_change_requested: 'Changement de domaine MXL demandé',
   mxl_domain_applied: 'Domaine MXL appliqué', mxl_domain_apply_failed: 'Domaine MXL non appliqué', storage_created: 'Stockage ajouté',
   storage_updated: 'Stockage modifié', storage_deleted: 'Stockage supprimé', storage_scan_requested: 'Scan d’un stockage demandé',
-  settings_updated: 'Paramètres modifiés', airlog_imported: 'Journal de diffusion lu', metadata_field_created: 'Champ de métadonnées créé',
+  settings_updated: 'Paramètres modifiés', asset_archive_requested: 'Archivage demandé', asset_restore_requested: 'Restauration demandée', asset_restore_part_requested: 'Restauration d’un extrait demandée',
+  airlog_imported: 'Journal de diffusion lu', rundown_video_linked: 'Média associé à une vidéo attendue', rundown_video_removed: 'Vidéo attendue retirée', metadata_field_created: 'Champ de métadonnées créé',
   metadata_field_updated: 'Champ de métadonnées modifié', metadata_field_deleted: 'Champ de métadonnées supprimé',
   saved_search_created: 'Recherche enregistrée créée', saved_search_updated: 'Recherche enregistrée modifiée',
   saved_search_deleted: 'Recherche enregistrée supprimée', ldap_config_updated: 'Annuaire : réglages modifiés',
@@ -191,4 +192,12 @@ export function progressLabel(run) {
   if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
   const s = run.steps_done > 1 ? 's' : '';           // fini : l'issue (réussi, en échec, abandonné) est dans l'état affiché à côté
   return ['failed', 'cancelled'].includes(run.status) ? `arrêté après ${run.steps_done} étape${s}` : `${run.steps_done} étape${s} faite${s}`;
+}
+
+/** « il y a 8 s », « il y a 3 min », « jamais » (secondes écoulées, ou null). */
+export function formatAgo(seconds) {
+  if (seconds === null || seconds === undefined) return 'jamais';
+  if (seconds < 60) return `il y a ${Math.round(seconds)} s`;
+  if (seconds < 3600) return `il y a ${Math.round(seconds / 60)} min`;
+  return `il y a ${Math.round(seconds / 3600)} h`;
 }

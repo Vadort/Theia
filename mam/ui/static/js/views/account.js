@@ -18,7 +18,7 @@ export async function render({ api, state, main, navigate }) {
         h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email || 'non renseignée'),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
-    languageCard(), access, passwordSection(api), sessions, tokens);
+    languageCard(), access, passwordSection(api), sessions, tokens, premiereSection());
   await Promise.all([loadAccess(api, access), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
 }
 
@@ -119,6 +119,14 @@ export function expiryInfo(expiresAt, now = Date.now()) {
 }
 
 const tokenState = (t, now = Date.now()) => (t.revoked_at ? 'Révoqué' : new Date(t.expires_at).getTime() <= now ? 'Expiré' : null);
+
+function premiereSection() {
+  return h('section', { 'aria-labelledby': 'h-premiere' }, h('h2', { id: 'h-premiere' }, 'Panneau Premiere Pro'),
+    h('div', { class: 'card' },
+      h('p', {}, 'Chercher dans Theia, importer un proxy et renvoyer le montage sans quitter Premiere : au renvoi, les masters remplacent les proxys avant l’export.'),
+      h('p', { class: 'help' }, 'Premiere Pro 25.6 ou plus récent. Installez le fichier d’un double-clic, ouvrez Fenêtre → UXP Plugins → Theia, puis collez un token avec les permissions « Lire » et « Déposer ».'),
+      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '/integrations/premiere.ccx', download: 'theia-premiere.ccx' }, 'Télécharger le panneau'))));
+}
 
 async function loadTokens(api, state, section) {
   const title = h('h2', { id: 'h-tokens' }, 'Tokens d’API');

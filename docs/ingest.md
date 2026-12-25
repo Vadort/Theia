@@ -471,3 +471,30 @@ importé sans lancer le workflow.
 
 La fiche du projet liste, pour information, les noms des médias qu'il utilise. Le projet n'est ni ouvert ni modifié ; ses chemins
 de médias restent ceux du poste de montage : le logiciel peut demander de relier les médias.
+
+### Panneau Premiere Pro
+
+Un panneau dans Premiere (25.6 ou plus récent) pour chercher dans Theia, importer et renvoyer le montage.
+
+**Installer**
+
+1. **Mon compte → Panneau Premiere Pro → Télécharger le panneau**, puis double-cliquer le fichier. Il est préparé pour l'adresse de ce Theia.
+2. **Mon compte → Tokens d'API** : créer un token avec les permissions « Lire » et « Déposer ».
+3. Dans Premiere : **Fenêtre → UXP Plugins → Theia**, coller le token, choisir un dossier de travail.
+
+Le poste doit reconnaître le certificat HTTPS de Theia. Sur macOS, une adresse en `http://` est refusée par Premiere.
+
+**Monter et renvoyer**
+
+- **Importer le proxy** suffit pour monter ; l'élément est mis à la taille de la séquence. **Importer le master** prend l'original.
+- **Renvoyer** télécharge les masters des plans de la séquence, les met à la place des proxys, exporte avec le préréglage choisi (`.epr`) et
+  dépose le montage dans le dossier choisi.
+- Durée, cadence, timecode et position de chaque plan sont comparés avant et après. Au moindre écart, les proxys sont remis et rien n'est
+  envoyé : le panneau dit quel plan pose problème.
+
+**À savoir**
+
+- Le proxy n'a que la première piste son, en stéréo. Quand l'original en a davantage, Premiere peut refuser le remplacement : le panneau
+  prévient dès l'import, et il vaut mieux importer le master.
+- Un master archivé est à restaurer d'abord dans Theia.
+- DaVinci Resolve : pas de panneau. Ses scripts sont réservés à la version payante (Studio) depuis la 21.1.

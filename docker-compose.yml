@@ -183,6 +183,23 @@ services:
     cpus: ${GUARDIAN_CPUS:-0.5}
     mem_limit: ${GUARDIAN_MEMORY:-256m}
 
+  # Lien MOS avec la conduite d'une salle de rédaction (Paramètres → Échanges). MOS_BIND=0.0.0.0 pour la joindre du réseau ;
+  # seules les adresses des rédactions déclarées sont acceptées.
+  mos-gateway:
+    logging: *logging
+    restart: unless-stopped
+    build: {context: ., target: runtime}
+    env_file: .env
+    command: python -m mam.mos_gateway
+    ports:
+      - "${MOS_BIND:-127.0.0.1}:10540:10540"
+      - "${MOS_BIND:-127.0.0.1}:10541:10541"
+    depends_on:
+      api: {condition: service_healthy}
+    stop_grace_period: 15s
+    cpus: 0.5
+    mem_limit: 256m
+
   # Proxy des scripts de workflow « avec accès réseau » : seul passage du réseau interne script-egress (sans sortie)
   # vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ; chaque
   # connexion journalisée (mam/script_proxy.py).

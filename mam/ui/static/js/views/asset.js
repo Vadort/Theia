@@ -16,6 +16,7 @@ import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
 import { filesSection } from '../asset-files.js';
+import { archiveControl } from '../archive.js';
 import { airSection } from '../air-events.js';
 import { historySection } from '../history.js';
 import { decisionNode, encoderNode } from '../decision.js';
@@ -224,6 +225,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
   let files = null;                            // arborescence des fichiers du média
   let history = null;                          // historique des actions (journal d'audit, workflows)
   let versions = null;                         // historique des versions, rechargé quand la version change
+  let archive = null;                          // boutons « Archiver » / « Restaurer » et suivi du job
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
   let subclips = { key: null, section: null }; // subclips (vidéos) : conservés tant que les droits ne changent pas
   let runs = null;                             // jobs de workflow du média (suivis tant qu'un job est actif)
@@ -434,6 +436,8 @@ export async function render({ api, state, args, params = {}, main, signal, navi
     else history.update(asset);
     if (runs) runs.update(asset);
     else if (!project && hasCap(state.me, 'workflows.view')) runs = workflowRunsSection({ api, asset, signal, manage: hasCap(state.me, 'workflows.manage') });
+    if (!archive && !project && hasCap(state.me, 'assets.archive') && can(rights, asset.clip ? 'upload' : 'edit')) archive = archiveControl({ api, asset, signal, onChange: refresh });
+    else archive?.update(asset);
     const toWorkflow = !project && canRunWorkflows(state.me) ? h('button', { type: 'button', class: 'btn requires-online',
       onclick: () => sendToWorkflow({ api, asset, host: msg, onDone: () => runs?.reload() }) }, icon('flow'), 'Envoyer vers un workflow') : null;
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
@@ -453,8 +457,8 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
-    const toolbar = download || moveForm || actions.length || sends || toWorkflow
-      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends?.button || null, toWorkflow, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
+    const toolbar = download || moveForm || actions.length || sends || toWorkflow || archive
+      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends?.button || null, toWorkflow, archive?.button || null, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
     // Fiche d'un projet de montage : ses fichiers d'abord.
@@ -493,11 +497,12 @@ export async function render({ api, state, args, params = {}, main, signal, navi
             ' · ', h('span', {}, 'original partagé, jamais recopié')))) : null,
       toolbar,
       msg,
+      archive?.node || null,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
       asset.location?.missing_since ? stateBox({ kind: 'error', title: 'Fichier absent du stockage',
         message: `Le fichier « ${asset.location.path} » n’a pas été trouvé sur « ${asset.location.storage_name} » lors du scan du ${formatDate(asset.location.missing_since)} (déplacé, renommé ou supprimé hors de Theia). L’aperçu existant reste consultable ; le média n’est pas supprimé.` }) : null,
       asset.archive?.kind === 'remote' ? stateBox({ kind: 'info', title: 'Original archivé',
-        message: `L’original est archivé sur « ${asset.archive.target} » (${asset.archive.path}) depuis le ${formatDate(asset.archive.at)}. L’aperçu et les métadonnées restent consultables ; pour télécharger ou traiter l’original, restaurez-le avec un workflow (brique « Restaurer »).` }) : null,
+        message: `L’original est archivé sur « ${asset.archive.target} » (${asset.archive.path}) depuis le ${formatDate(asset.archive.at)}. L’aperçu et les métadonnées restent consultables. ${asset.clip ? '« Restaurer l’extrait » ne rapatrie que ce passage.' : 'Pour télécharger ou traiter l’original, restaurez-le.'}` }) : null,
       h('div', { class: 'asset-layout' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview', class: 'visually-hidden' }, 'Aperçu'), preview.node),
         h('div', {},

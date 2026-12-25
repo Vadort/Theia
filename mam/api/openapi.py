@@ -114,6 +114,8 @@ TAGS = [
                                       "« recherche enregistrée » ou manuel ; métadonnées, médias, validation, contrôle), "
                                       "jobs suivis brique par brique, décisions de validation."},
     {"name": "settings", "description": "Paramètres de l'application (format pivot, conventions de nommage, sauvegardes de la base)."},
+    {"name": "rundowns", "description": "Conduites de la rédaction reçues par MOS (ENPS, iNEWS, Octopus…), vidéos attendues."},
+    {"name": "integrations", "description": "Panneau Premiere Pro à installer sur les postes de montage."},
     {"name": "stats", "description": "Statistiques : heures ingérées, livrées et stockées, passages à l'antenne (journal du playout)."},
     {"name": "santé", "description": "Sondes de vivacité et de disponibilité ; état des workers, des files de tâches et des places FFmpeg (page Activité)."},
 ]

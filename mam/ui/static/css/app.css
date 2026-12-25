@@ -1747,3 +1747,19 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .5; cur
 .stat-details[open] summary { margin-bottom: .6rem; }
 .stat-charts + .help { margin-top: .7rem; }
 .stat-air { margin-top: 2.2rem; }
+
+/* Conduites de la rédaction (MOS) */
+.rd-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 22rem); gap: 1.2rem; align-items: start; }
+.rd-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; margin: 0 0 .7rem; }
+.rd-picker input[type="search"] { width: 100%; }
+.rd-media li, .rd-wanted li { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .5rem 0; border-bottom: 1px solid var(--border); }
+.rd-media li > div:first-child, .rd-wanted li > div:first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.rd-media li[draggable="true"] { cursor: grab; }
+.rd-rows tbody + tbody { border-top: 1px solid var(--border); }
+.rd-rows th[scope="rowgroup"] { font-weight: 600; text-align: left; vertical-align: top; }
+.rd-rows summary { cursor: pointer; }
+.rd-text { margin: .35rem 0; font-weight: 400; color: var(--muted); max-width: 60ch; }
+.mos-folder-list { display: grid; gap: .3rem; max-height: 16rem; overflow: auto; }
+.mos-folder-list label { display: flex; align-items: center; gap: .5rem; }
+.mos-ncs, .mos-folders { margin: .9rem 0; padding: .8rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); }
+@media (max-width: 60rem) { .rd-layout { grid-template-columns: minmax(0, 1fr); } }

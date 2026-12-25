@@ -88,6 +88,7 @@ Le script installe ensuite la prise en charge par Docker, après accord. Sans ca
 | utilisateurs → manager, en local | 8000/tcp, 3000/tcp |
 | utilisateurs → manager, en HTTPS | 80/tcp, 443/tcp, et 3000/tcp, 8443/tcp avec l'accès par adresse IP |
 | émetteurs SRT → premier worker | 9000-9003/udp |
+| rédaction → premier worker | 10540/tcp, 10541/tcp (MOS, sans chiffrement : réseau interne) |
 
 ⚠ Ne jamais ouvrir 2377, 7946 ni 4789 sur Internet.
 

@@ -34,6 +34,7 @@ protection. Le détail des droits est dans [access-control.md](access-control.md
 | [Fiche média](#fiche-média) | droit `read` sur le dossier |
 | [Déposer](#déposer) | droit `upload` sur au moins un dossier |
 | [Workflows](#workflows) | `workflows.view` ; créer et modifier : `workflows.manage` ; brique Script : administrateur |
+| [Conduites](#conduites) | `rundowns.view` ; associer un média : `rundowns.edit` ; seulement si une rédaction est déclarée |
 | [Ingest](#ingest) | `ingest.manage`, ou `ingest.view` avec le droit de dépôt sur le dossier |
 | MXL | `mxl.view` ; voir [ingest.md](ingest.md#ingest-mxl-media-exchange-layer--bêta) |
 | [Stockage](#stockage) | `storages.view` ; indexer : `storages.scan` ; gérer : `storages.manage` |
@@ -129,14 +130,15 @@ techniques**.
 | Versions | versions de l'original, chacune téléchargeable |
 | Historique | qui a fait quoi sur le média, le plus récent d'abord |
 
-**Barre d'actions** : télécharger l'original, déplacer, ouvrir le dernier rapport, relancer le traitement si l'indexation a
+**Barre d'actions** : télécharger l'original, archiver ou restaurer (droit `assets.archive`),  déplacer, ouvrir le dernier rapport, relancer le traitement si l'indexation a
 échoué, supprimer. Le titre se renomme sur place (Échap annule).
 
 **Encadrés d'alerte**
 
 - **Haute résolution manquante** : le fichier source n'a pas été trouvé sur son stockage. L'aperçu reste consultable et le
   média n'est pas supprimé.
-- **Archivé** : archive, chemin et date ; l'original revient avec la brique « Restaurer ».
+- **Archivé** : archive, chemin et date ; l'original revient avec le bouton **Restaurer**. Sur un subclip, **Restaurer l'extrait** ne
+  rapatrie que son passage, dans un nouveau média.
 
 ### Déposer
 
@@ -198,6 +200,17 @@ Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt).
 
 Le détail est dans [ingest.md](ingest.md#stockages-smbnfs).
 
+### Conduites
+
+Les conduites de la rédaction, reçues en direct par [MOS](services.md#mos-gateway).
+
+- La liste donne l'heure, la durée et les vidéos **prêtes** ou **à venir** de chaque conduite.
+- Une conduite ouverte montre ses sujets dans l'ordre ; un clic sur une vidéo ouvre sa fiche.
+- **Vidéos attendues** : celles qu'un journaliste a demandées et qui n'existent pas encore. **Associer un média** répond à la demande, et la
+  rédaction voit la vidéo prête.
+
+Réglage : **Paramètres → Échanges → Rédaction (MOS)**.
+
 ### Activité
 
 En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois onglets, actualisés toutes les 15 s :
@@ -205,7 +218,7 @@ En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois 
 | Onglet | Contenu |
 |---|---|
 | Travaux | en attente, en cours et en échec par sorte de travail ; conteneurs FFmpeg occupés ; carte graphique détectée, essais et bouton **Revérifier** (`settings.manage`) ; bilan des workflows sur 24 h |
-| État du système | chaque service : état, occupation, file de tâches, échecs des dernières 24 h |
+| État du système | chaque service et chaque rédaction reliée : état, occupation, file de tâches, échecs des dernières 24 h |
 | Journal | qui a fait quoi, avec filtres ; conservé `AUDIT_RETENTION_DAYS` jours (90 par défaut) |
 
 **Statistiques.** Heures de média ingérées, livrées et stockées, mois par mois, pour tous les services ou un seul. Un service est un dossier
@@ -234,6 +247,8 @@ administrateur, ni un compte plus puissant, ni ses propres droits.
 Mot de passe, langue, sessions actives et **tokens d'API**. Un token a un nom, une durée (90 jours par défaut, 1 an au plus),
 des permissions et, au choix, un dossier limite. Sa valeur n'est affichée qu'une fois ; une alerte apparaît 7 jours avant
 son expiration.
+
+C'est aussi là que se télécharge le [panneau Premiere Pro](ingest.md#panneau-premiere-pro).
 
 ### Paramètres
 

@@ -291,6 +291,28 @@ services:
       resources:
         limits: {cpus: "${GUARDIAN_CPUS:-0.5}", memory: "${GUARDIAN_MEMORY:-256M}"}
 
+  # Lien MOS avec la conduite d'une salle de rédaction (Paramètres → Échanges) : ports publiés par le nœud lui-même
+  # (mode host), sinon l'adresse de la rédaction serait perdue et refusée. Sans rédaction déclarée : tout est refusé.
+  mos-gateway:
+    logging: *logging
+    image: ${MAM_IMAGE_RUNTIME}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.mos_gateway
+    ports:
+      - {target: 10540, published: 10540, protocol: tcp, mode: host}
+      - {target: 10541, published: 10541, protocol: tcp, mode: host}
+    networks: [backend]
+    stop_grace_period: 15s
+    deploy:
+      replicas: 1
+      placement: *ingest-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "0.5", memory: "256M"}
+
   # Copie locale planifiée de la base (Paramètres → Sauvegardes) : à côté de la base principale, nœud data. Un pg_dump
   # par créneau, rien d'autre ; image media pour le client PostgreSQL 18. Autres destinations : transcoder.
   db-backup:

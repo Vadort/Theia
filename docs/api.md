@@ -169,6 +169,8 @@ Le droit indiqué porte sur le dossier du média. La liste complète est dans `/
 | Route | Droit | Effet |
 |---|---|---|
 | `GET /assets/{id}/original` | `read` et téléchargement | fichier d'origine ; 409 s'il est archivé |
+| `GET` et `POST /assets/{id}/archive` | `read` ; `edit`, et `assets.archive` | action possible et dernier job ; lance `archive`, `restore` ou `restore_part` (subclip) |
+| `POST /uploads`, `PUT /uploads/{id}/parts/{n}`, `POST /uploads/{id}/complete` | `upload` | envoi d'un gros fichier par morceaux ; `GET /uploads/{id}` donne ceux déjà reçus ; 24 h pour finir |
 | `GET /assets/{id}/proxy` | `read` | proxy MP4, lecture partielle possible (`Range`) |
 | `GET /assets/{id}/thumbnail`, `/waveform` | `read` | vignette, forme d'onde ; 404 si elles ne sont pas prêtes |
 | `GET` et `POST /assets/{id}/versions` | `read` ; `edit` | versions de l'original ; en déposer une refait les dérivés et garde l'ancienne |
@@ -215,6 +217,13 @@ dans `?access=`. Il cesse de fonctionner avec la session, et les droits sont rev
 | `POST /assets/{id}/luts` | `edit` | ajoute une LUT à un projet Resolve, 64 Mo au plus |
 | `GET /assets/{id}/project.zip` | `read` et téléchargement | le projet et tous ses fichiers lisibles |
 
+### Conduites
+
+| Route | Droit | Effet |
+|---|---|---|
+| `GET /rundowns`, `/rundowns/{id}` | `rundowns.view` | conduites reçues par MOS, et leurs sujets |
+| `PUT` et `DELETE /rundowns/wanted/{id}` | `rundowns.edit` | associe un média à une vidéo attendue, ou l'en retire |
+
 ### Workflows
 
 | Route | Droit | Effet |
@@ -236,6 +245,7 @@ ressaisir.
 | `workflow-constants` | variables `{const.nom}` ; 409 si une variable retirée est employée |
 | `encode-profiles` (et `/{id}`) | profils d'encodage personnels : `POST` crée, `PUT` modifie (jobs suivants), `DELETE` supprime ; 409 si un workflow l'emploie |
 | `airlog` | journal de diffusion : `GET` et `PUT` (stockage, dossier, chaîne, fuseau, colonnes) |
+| `mos` | rédactions reliées par MOS : `GET` et `PUT` |
 | `logos` (et `/{id}`, `/{id}/image`) | logos de la brique « Incrustation » : `POST` ajoute un PNG ou un JPEG (10 Mo au plus), `PATCH` renomme, `PUT …/image` remplace l'image, `DELETE` supprime ; 409 si un workflow l'emploie |
 | `workflow-loops` | protection contre les boucles de workflows |
 | `delivery-targets` (et `/{id}/test`) | destinations SFTP, FTPS, FTP, S3 et TAMS |

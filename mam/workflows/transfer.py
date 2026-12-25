@@ -169,6 +169,10 @@ class Remote:
     def exists(self, path: str) -> bool: raise NotImplementedError
     def _put(self, reader, path: str, size: int | None, overwrite: bool) -> None: raise NotImplementedError
     def get(self, path: str, writer, report=None) -> int: raise NotImplementedError
+    def size(self, path: str) -> int: raise NotImplementedError
+    def get_range(self, path: str, start: int, length: int, writer) -> None:
+        """Octets [start, start + length[ écrits dans `writer` (restauration partielle)."""
+        raise NotImplementedError
     def delete(self, path: str) -> None: raise NotImplementedError
     def check(self) -> str: raise NotImplementedError
 
@@ -279,6 +283,17 @@ class SftpRemote(Remote):
         except FileNotFoundError:
             raise TransferError(f"« {path} » introuvable sur « {self.t.get('name')} »") from None
         return progress.done
+
+    def size(self, path: str) -> int:
+        try:
+            return self.sftp.stat(path).st_size
+        except FileNotFoundError:
+            raise TransferError(f"« {path} » introuvable sur « {self.t.get('name')} »") from None
+
+    def get_range(self, path: str, start: int, length: int, writer) -> None:
+        with self.sftp.open(path, "rb") as fh:
+            for data in fh.readv([(at, min(CHUNK, start + length - at)) for at in range(start, start + length, CHUNK)]):
+                writer.write(data)
 
     def delete(self, path: str) -> None:
         try:
@@ -397,6 +412,28 @@ class FtpRemote(Remote):
             raise TransferError(f"« {path} » illisible sur « {self.t.get('name')} » : {exc}") from None
         return progress.done
 
+    def size(self, path: str) -> int:
+        try:
+            self.ftp.voidcmd("TYPE I")
+            return self.ftp.size(path)
+        except ftplib.error_perm as exc:
+            raise TransferError(f"« {path} » illisible sur « {self.t.get('name')} » : {exc}") from None
+
+    def get_range(self, path: str, start: int, length: int, writer) -> None:
+        self.ftp.voidcmd("TYPE I")
+        conn = self.ftp.transfercmd(f"RETR {path}", rest=start or None)
+        left = length
+        try:
+            while left and (data := conn.recv(min(CHUNK, left))):
+                writer.write(data)
+                left -= len(data)
+        finally:
+            conn.close()                                 # coupé avant la fin du fichier : le serveur le signale (426), sans gravité
+        try:
+            self.ftp.voidresp()
+        except ftplib.Error:
+            pass
+
     def delete(self, path: str) -> None:
         try:
             self.ftp.delete(path)
@@ -460,19 +497,42 @@ class S3Remote(Remote):
         try:
             self.client.download_fileobj(self.bucket, path, _CountingWriter(writer, progress))
         except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code == "InvalidObjectState":                 # Glacier : restauration à demander puis attendre
-                try:
-                    self.client.restore_object(Bucket=self.bucket, Key=path,
-                                               RestoreRequest={"Days": 7, "GlacierJobParameters": {"Tier": "Standard"}})
-                except ClientError as again:
-                    if again.response.get("Error", {}).get("Code") != "RestoreAlreadyInProgress":
-                        raise self._error(again) from None
-                raise ColdObject("objet en stockage froid : restauration demandée au service S3 (quelques heures)") from None
-            if code in ("404", "NoSuchKey"):
-                raise TransferError(f"« {path} » introuvable sur « {self.t.get('name')} »") from None
-            raise self._error(exc) from None
+            raise self._read_error(exc, path) from None
         return progress.done
+
+    def size(self, path: str) -> int:
+        from botocore.exceptions import ClientError
+        try:
+            return self.client.head_object(Bucket=self.bucket, Key=path)["ContentLength"]
+        except ClientError as exc:
+            raise self._read_error(exc, path) from None
+
+    def get_range(self, path: str, start: int, length: int, writer) -> None:
+        from botocore.exceptions import BotoCoreError, ClientError
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=path, Range=f"bytes={start}-{start + length - 1}")["Body"]
+            for data in body.iter_chunks(CHUNK):
+                writer.write(data)
+        except ClientError as exc:
+            raise self._read_error(exc, path) from None
+        except BotoCoreError as exc:
+            raise ConnectionError(f"S3 « {self.t.get('name')} » : {exc}") from None
+
+    def _read_error(self, exc, path: str) -> Exception:
+        """Raison d'une lecture refusée ; objet en stockage froid : sa restauration est demandée."""
+        from botocore.exceptions import ClientError
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code == "InvalidObjectState":                 # Glacier : restauration à demander puis attendre
+            try:
+                self.client.restore_object(Bucket=self.bucket, Key=path,
+                                           RestoreRequest={"Days": 7, "GlacierJobParameters": {"Tier": "Standard"}})
+            except ClientError as again:
+                if again.response.get("Error", {}).get("Code") != "RestoreAlreadyInProgress":
+                    return self._error(again)
+            return ColdObject("objet en stockage froid : restauration demandée au service S3 (quelques heures)")
+        if code in ("404", "NoSuchKey"):
+            return TransferError(f"« {path} » introuvable sur « {self.t.get('name')} »")
+        return self._error(exc)
 
     def delete(self, path: str) -> None:
         from botocore.exceptions import ClientError
