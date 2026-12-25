@@ -1121,13 +1121,23 @@ class MediaRunner:
         places ne connaît pas le poids réel des conteneurs : sans cela la brique échouait (« capacité atteinte »)."""
         from mam.transcoder.remote import LauncherBusy, LauncherUnavailable, Turn
         deadline = self.clock() + BUSY_WAIT_SECONDS
-        turn, waited = Turn(self._run_priority(job_id)), None
+        # Attente (compteur de places, lanceur plein) et travail du conteneur, comptés à part (métrique « phase »).
+        begin, accepted = time.monotonic(), []
+        turn, waited = Turn(self._run_priority(job_id), on_start=lambda: accepted.append(time.monotonic())), None
         while True:
             if self._abandoned(job_id):
                 raise Abandoned
             try:
                 with self._slot(job_id), self._alive(job_id), turn:
-                    fn()
+                    entered = time.monotonic()
+                    try:
+                        fn()
+                    except LauncherBusy:
+                        raise
+                    except BaseException:
+                        self._spent(begin, accepted[0] if accepted else entered)
+                        raise
+                    self._spent(begin, accepted[0] if accepted else entered)
                 return
             except LauncherBusy as exc:
                 down = isinstance(exc, LauncherUnavailable)
@@ -1152,6 +1162,13 @@ class MediaRunner:
                 if self._abandoned(job_id):                            # conteneur arrêté exprès : pas un échec, aucun repli
                     raise Abandoned from None
                 raise
+
+    @staticmethod
+    def _spent(begin: float, started: float) -> None:
+        times = getattr(_CURRENT, "times", None)
+        if times is not None:
+            times["wait"] += started - begin
+            times["ffmpeg"] += time.monotonic() - started
 
     def _run_priority(self, job_id) -> int:
         from mam.models import WorkflowMediaJob, WorkflowRun
@@ -1274,13 +1291,22 @@ class MediaRunner:
             kind = job.kind if job is not None else "other"
             if kind == "op":
                 kind = str((job.params or {}).get("op") or "op")
+            first = job is not None and (job.attempts or 0) <= 1 and job.started_at and job.created_at
+            queued = (job.started_at - job.created_at).total_seconds() if first else 0.0
         label = kind if kind in metrics.WORKFLOW_MEDIA_KINDS else "other"
         started = _time.monotonic()
         metrics.WORKFLOW_MEDIA_RUNNING.labels(label).inc()
         outcome = "failed"
+        times = _CURRENT.times = {"wait": 0.0, "ffmpeg": 0.0}
         try:
             outcome = self._process(job_id)
         finally:
+            _CURRENT.times = None
+            spent = {**times, "other": _time.monotonic() - started - sum(times.values())}
+            if queued:                                   # avant qu'un fil du worker ne le prenne
+                spent["wait"] += queued
+            for phase, seconds in spent.items():
+                metrics.WORKFLOW_MEDIA_TIME.labels(label, phase).inc(max(0.0, seconds))
             metrics.WORKFLOW_MEDIA_RUNNING.labels(label).dec()
             metrics.WORKFLOW_MEDIA.labels(label, outcome).inc()
             if outcome != "retry":

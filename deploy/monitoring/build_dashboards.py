@@ -795,6 +795,18 @@ def video() -> dict:
         target(f'histogram_quantile(0.5, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[1h])))', "p50 {{kind}}", "A"),
         target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[1h])))', "p95 {{kind}}", "B")],
         "s", desc="Sur une heure glissante, attente d'une place FFmpeg comprise."), 12, 8)
+    spent = "mam_workflow_media_time_seconds_total"
+    b.add(table("Où passe le temps des briques (24 h)", [
+        target(f'sum by (kind) (increase({spent}{{{NS}, phase="{p}"}}[24h])) and on (kind) (sum by (kind) (increase({spent}{{{NS}}}[24h])) > 1)', "", ref, True)
+        for ref, p in (("A", "ffmpeg"), ("B", "wait"), ("C", "other"))],
+        rename={"kind": "Type", "Value #A": "Travail", "Value #B": "Attente", "Value #C": "Copies et préparation"},
+        units={k: "s" for k in ("Value #A", "Value #B", "Value #C", "Travail", "Attente", "Copies et préparation")},
+        desc="Temps cumulé par type. Travail : le conteneur FFmpeg tourne ; c'est là qu'accélérer une brique est utile (il dure plus "
+             "longtemps quand le processeur est partagé). Attente : aucune place libre ; il faut plus de cœurs ou un autre worker. "
+             "Copies : lecture de la source et enregistrement du résultat."), 12, 9)
+    b.add(ts("Attente et travail des briques", [target(f'sum by (phase) (rate({spent}{{{NS}}}[15m]))', "{{phase}}")], "short", stack=True, zero=True,
+             desc="Nombre moyen de travaux dans chaque état : wait (attendent une place), ffmpeg (au travail), other (copies et "
+                  "préparation)."), 12, 9)
     b.add(ts("Travaux de workflow en cours", [target(f'sum by (kind) (mam_workflow_media_running{{{NS}}}) > 0', "{{kind}}")], "short",
              stack=True, zero=True, desc="En exécution sur le worker, par type."), 12, 7)
     b.add(ts("Travaux de workflow en attente",

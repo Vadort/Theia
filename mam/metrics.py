@@ -72,6 +72,9 @@ WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "
                         "tams_send", "tams_import")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
                          "(done, failed, retry, cancelled)", ["kind", "outcome"])
+WORKFLOW_MEDIA_PHASES = ("wait", "ffmpeg", "other")
+WORKFLOW_MEDIA_TIME = Counter("mam_workflow_media_time_seconds_total", "Temps des travaux média de workflow : attente d'une place "
+                              "(wait), conteneur au travail (ffmpeg), copies et préparation (other)", ["kind", "phase"])
 WORKFLOW_MEDIA_DURATION = Histogram("mam_workflow_media_duration_seconds", "Durée d'un travail média de workflow", ["kind"],
                                     buckets=DURATION_BUCKETS)
 WORKFLOW_MEDIA_RUNNING = Gauge("mam_workflow_media_running", "Travaux média de workflow en cours dans ce processus",
@@ -129,6 +132,8 @@ def prime(service: str) -> None:
             WORKFLOW_MEDIA_RUNNING.labels(kind)
             for outcome in ("done", "failed", "retry", "cancelled"):
                 WORKFLOW_MEDIA.labels(kind, outcome)
+            for phase in WORKFLOW_MEDIA_PHASES:
+                WORKFLOW_MEDIA_TIME.labels(kind, phase)
     if service == "indexer":                       # le scanner des stockages tourne dans l'indexer
         for outcome in ("completed", "failed", "cancelled"):
             SCANS.labels(outcome)

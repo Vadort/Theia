@@ -127,7 +127,7 @@ Alertmanager et Jaeger restent internes. En Compose, un accès réseau à Grafan
 | Conteneurs et nœuds | processeur, mémoire, disque, réseau ; conteneurs proches de leur limite ; carte graphique : utilisation, mémoire, encodeur, décodeur, température |
 | API | trafic, erreurs, latence |
 | Files et workers | tâches en attente et en retard ; workflows par brique et par état |
-| FFmpeg | proxys, vignettes, pivots et travaux des workflows ; places occupées, durées, échecs |
+| FFmpeg | proxys, vignettes, pivots et travaux des workflows ; places occupées, durées, échecs ; pour chaque brique, attente et travail réel séparés |
 | Indexation, recherche et stockages | retards et état de chaque stockage |
 | Ingest | SRT et MXL : flux, débit, cadence, latence |
 | Dépendances | PostgreSQL et sa réplique, sauvegardes, Redis, Elasticsearch, MinIO |

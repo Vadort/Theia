@@ -57,7 +57,7 @@ def mam_metric_names() -> set[str]:
         names.add(fam.name)
     for m in (metrics.TASKS, metrics.FFMPEG_JOBS, metrics.SCANS, metrics.SCAN_FILES, metrics.INGEST_RECORDINGS,
               metrics.INGEST_BYTES, metrics.INGEST_FINALIZE, metrics.HTTP_REQUESTS, metrics.DERIVATIVE_BYTES,
-              metrics.WORKFLOW_STEPS, metrics.WORKFLOW_RUNS, metrics.WORKFLOW_MEDIA):
+              metrics.WORKFLOW_STEPS, metrics.WORKFLOW_RUNS, metrics.WORKFLOW_MEDIA, metrics.WORKFLOW_MEDIA_TIME):
         names.add(m._name + "_total")
     for h in (metrics.TASK_DURATION, metrics.FFMPEG_DURATION, metrics.FFPROBE_DURATION, metrics.SCAN_DURATION, metrics.HTTP_DURATION,
               metrics.WORKFLOW_STEP_DURATION, metrics.WORKFLOW_MEDIA_DURATION):

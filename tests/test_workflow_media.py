@@ -1102,3 +1102,35 @@ def test_intermediate_files_removed_one_day_after_success(media_world):
         s.commit()
     assert engine.sweep_intermediates(Session, now + timedelta(days=1), storage) == 2
     assert left() == ["final.mxf", "media.mp4", "t.srt"]
+
+
+def test_waiting_and_working_times_are_counted_apart(monkeypatch):
+    """Lanceur plein puis place obtenue : l'attente n'est pas comptée comme du travail ; un échec compte aussi."""
+    from mam.transcoder import remote
+    clock = [100.0]
+    monkeypatch.setattr(media.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(media.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 10))
+    r = media.MediaRunner(None, None, "/x", ffmpeg=lambda *a, **k: None, require_mount=False, clock=lambda: 0)
+    monkeypatch.setattr(r, "_run_priority", lambda j: 0)
+    monkeypatch.setattr(r, "_abandoned", lambda j: False)
+    monkeypatch.setattr(r, "_step", lambda *a, **k: None)
+    calls = []
+
+    def fn(fail=False):
+        calls.append(1)
+        if len(calls) == 1:
+            raise remote.LauncherBusy("plein")
+        clock[0] += 1                                    # demande envoyée au lanceur
+        remote._turn_started()
+        clock[0] += 5
+        if fail:
+            raise ValueError("FFmpeg")
+    media._CURRENT.times = times = {"wait": 0.0, "ffmpeg": 0.0}
+    try:
+        r._launch("j", fn)
+        assert times == {"wait": 11.0, "ffmpeg": 5.0}
+        with pytest.raises(ValueError):
+            r._launch("j", lambda: fn(True))
+        assert times == {"wait": 12.0, "ffmpeg": 10.0}
+    finally:
+        media._CURRENT.times = None
