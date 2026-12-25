@@ -1158,7 +1158,7 @@ export async function render({ api, state, params, main, signal }) {
         selectedId ? null : h('td', {}, r.workflow_name),
         h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,
-          r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-plain' }, 'Subclip'), ' ', h('strong', {}, r.subclip_title || '—'), h('span', { class: 'muted' }, ` ${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s`)) : null),
+          r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-clip' }, 'Subclip'), ' ', h('strong', {}, r.subclip_title || '—'), h('span', { class: 'muted' }, ` ${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s`)) : null),
         h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : r.triggered_by === 'webhook.receive' ? h('div', { class: 'muted' }, 'webhook') : r.triggered_by === 'folder.watch' ? h('div', { class: 'muted' }, 'watch folder') : null),
         h('td', {}, priorityControl({ value: r.priority, editable: manage && ['pending', 'running', 'failed'].includes(r.status),
           what: `job du ${formatDate(r.created_at)}`, save: (v) => savePriority(r, v) })),

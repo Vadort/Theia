@@ -290,7 +290,7 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .badge { display: inline-flex; align-items: center; vertical-align: .17em; gap: .3rem; padding: .06rem .45rem; border-radius: 3px; font-size: .75rem; font-weight: 650;
   border: 1px solid transparent; white-space: nowrap; background: var(--surface-3); color: var(--muted); }
 .badge::before { content: ""; flex: none; width: .36rem; height: .36rem; border-radius: 50%; background: currentColor; opacity: .9; }
-.badge-access::before, .badge-admin::before, .badge-plain::before { display: none; }
+.badge-access::before, .badge-admin::before, .badge-plain::before, .badge-clip::before { display: none; }
 .badge-pending { color: var(--muted); }
 .badge-processing { color: var(--info); background: var(--info-bg); }
 .badge-processing::before { animation: pulse 1.2s ease-in-out infinite; }
@@ -412,9 +412,11 @@ a.home-title:hover, .home-tile:hover .home-title, .home-row:hover .home-title { 
 .thumb { position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-3); border-radius: var(--radius); color: var(--faint); font-size: 1.4rem; text-align: center; overflow: hidden; }
 .thumb.has-img { padding: 0; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.clip-badge { display: inline-block; margin-left: .4rem; color: var(--muted); font-size: .72rem; font-weight: 600; }
-.clip-badge > span + span::before { content: " · "; }
-.thumb .clip-badge { position: absolute; left: .35rem; bottom: .35rem; margin: 0; padding: .05rem .35rem; border-radius: 3px; background: rgb(0 0 0 / 75%); color: #fff; }
+.clip-badge { display: inline-flex; gap: .25rem; margin-left: .45rem; vertical-align: .1em; font-size: .72rem; font-weight: 650; }
+.clip-badge > span { padding: .05rem .4rem; border-radius: 3px; background: var(--surface-3); color: var(--muted); }
+.clip-badge > .is-clip, .badge-clip { background: var(--primary-strong); color: var(--primary-text); }   /* subclip : en surbrillance */
+.thumb .clip-badge { position: absolute; left: .35rem; bottom: .35rem; margin: 0; }
+.thumb .clip-badge > span:not(.is-clip) { background: rgb(0 0 0 / 75%); color: #fff; }
 .transcript-head { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
 .transcript { list-style: none; margin: 0; padding: 0; max-height: 24rem; overflow-y: auto; }
 .transcript-line { display: flex; gap: .75rem; width: 100%; padding: .35rem .5rem; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }

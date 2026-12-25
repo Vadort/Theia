@@ -71,7 +71,7 @@ export function workflowRunsSection({ api, asset, signal, manage }) {
         h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'data-key': `steps-${r.id}`, 'aria-expanded': String(open.has(r.id)),
           'aria-label': `Étapes du job du ${formatDate(r.created_at)}`, onclick: () => toggle(r) }, icon('chevron')),
         h('div', { class: 'run-main' }, h('a', { href: `#/workflows?id=${encodeURIComponent(r.workflow_id)}` }, r.workflow_name),
-          r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-plain' }, 'Lancé sur le subclip'), ' ', h('strong', {}, r.subclip_title || '—'),
+          r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-clip' }, 'Lancé sur le subclip'), ' ', h('strong', {}, r.subclip_title || '—'),
             h('span', { class: 'mono muted' }, ` ${formatTimecode(r.clip_in, rate())} → ${formatTimecode(r.clip_out, rate())}`)) : null,
           h('div', { class: 'muted' }, formatDate(r.created_at), ' · ', h('span', {}, triggerLabel(r.triggered_by)), r.finished_at || isActive(r) ? [' · ', h('span', {}, runTime(r))] : null)),
         h('div', { class: 'muted' }, h('span', {}, progressLabel(r)), isActive(r) && r.current.length ? [' · ', r.current.map((c, i) => [i ? ', ' : '', h('span', {}, c)])] : null),

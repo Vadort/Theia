@@ -14,5 +14,5 @@ export function marksOf(a) {
 /** Élément à placer après le titre ou sur la vignette, ou null. */
 export function assetMarks(a) {
   const marks = marksOf(a);
-  return marks.length ? h('span', { class: 'clip-badge' }, marks.map((m) => h('span', { title: m.title }, m.text))) : null;
+  return marks.length ? h('span', { class: 'clip-badge' }, marks.map((m) => h('span', { class: m.text === 'Subclip' ? 'is-clip' : null, title: m.title }, m.text))) : null;
 }
