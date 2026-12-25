@@ -33,6 +33,7 @@ Première version publique, en préparation (0.1.0).
   reste de l'image garde ses couleurs exactes
 - Sonie relevée une seule fois, pendant l'encodage du proxy, puis reprise par les briques « Analyse » et « Correction de sonie »
 - Vérification du déploiement : un service de montage qui vient de démarrer n'est plus dit absent à tort
+- Workflows : l'historique dit si chaque job est réussi, en échec ou abandonné, au lieu de « Terminé »
 - Installation : 6 places FFmpeg sur la carte NVIDIA par défaut au lieu de 4 ; elles restaient à 0 avec
   une première installation Compose sans questions (`--yes`)
 - Utilisateurs : action « Débloquer la connexion » après « Trop de tentatives » (administrateurs seulement)

@@ -191,7 +191,7 @@ class NodePassageOut(BaseModel):
     asset_id: uuid.UUID | None
     asset_code: str | None
     asset_title: str | None
-    status: str = Field(description="succeeded | failed | cancelled")
+    status: str = Field(description="issue du passage : succeeded | failed | cancelled ; déclencheur : état du job lancé (aussi pending, running)")
     arrived_at: datetime | None
     finished_at: datetime | None
     seconds: float | None = Field(description="temps passé dans la brique, attente comprise (null : déclencheur)")
@@ -717,12 +717,12 @@ def workflow_node_history(workflow_id: uuid.UUID, node_id: str, db: Annotated[Se
     visible = _visible_runs(db, principal).where(WorkflowRun.workflow_id == wf.id).with_only_columns(WorkflowRun.id)
     if node["brick"] in bricks.TRIGGERS:
         total = db.scalar(select(func.count()).select_from(visible.subquery())) or 0
-        rows = db.execute(select(WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title, WorkflowRun.created_at)
+        rows = db.execute(select(WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title, WorkflowRun.created_at, WorkflowRun.status)
                           .outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(WorkflowRun.id.in_(visible))
                           .order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit)).all()
         return NodeHistoryOut(total=total, items=[
-            NodePassageOut(run_id=r, asset_id=a, asset_code=c, asset_title=t, status="succeeded", arrived_at=at,
-                           finished_at=at, seconds=None) for r, a, c, t, at in rows])
+            NodePassageOut(run_id=r, asset_id=a, asset_code=c, asset_title=t, status=st, arrived_at=at,
+                           finished_at=at, seconds=None) for r, a, c, t, at, st in rows])
     # Même brique seulement : un identifiant réemployé par une autre brique après une modification ne compte pas.
     # `started_at` : une branche abandonnée avant d'avoir commencé n'est pas un passage.
     where = (WorkflowStep.run_id.in_(visible), WorkflowStep.node_id == node_id, WorkflowStep.brick == node["brick"],

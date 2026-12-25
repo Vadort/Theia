@@ -9,7 +9,7 @@ const kind = (d) => KIND_LABELS[d.kind] || d.kind || 'dérivé';
 
 const RUN_STATUS = {
   pending: ['badge-pending', 'en attente'], running: ['badge-processing', 'en cours'],
-  succeeded: ['badge-ready', 'terminé'], failed: ['badge-failed', 'en échec'], cancelled: ['badge-pending', 'annulé'],
+  succeeded: ['badge-ready', 'réussi'], failed: ['badge-failed', 'en échec'], cancelled: ['badge-pending', 'abandonné'],
 };
 
 /** Libellé de l'action et précision éventuelle (phrases complètes : traduites telles quelles). */

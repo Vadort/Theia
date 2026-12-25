@@ -19,7 +19,7 @@ const REFRESH_MS = 2500;
 const JOBS_KEY = 'theia.workflows.jobs';
 const FOLD_KEY = 'theia.workflows.folded';   // panneaux repliés : « side », « inspector »
 const LIVE_STATES = { ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' };
-const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Terminés'], ['cancelled', 'Annulés']];
+const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Réussis'], ['cancelled', 'Annulés']];
 const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['running', 'En action : la brique travaille'],
   ['on_hold', 'En pause : attente d’un délai ou d’un événement'], ['failed', 'En échec : relance possible'],
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
@@ -882,7 +882,7 @@ export async function render({ api, state, params, main, signal }) {
     replace(inspector, h('h2', {}, 'À propos'),
       wf?.webhook_url ? webhookBox(wf) : null,
       wf?.description ? h('p', {}, wf.description) : h('p', { class: 'muted' }, 'Pas de description.'),
-      wf ? h('p', { class: 'muted' }, `${wf.runs.succeeded || 0} terminé(s), ${wf.runs.failed || 0} en échec`,
+      wf ? h('p', { class: 'muted' }, `${wf.runs.succeeded || 0} réussi(s), ${wf.runs.failed || 0} en échec`,
         wf.last_run_at ? ` · dernier ${formatRelative(wf.last_run_at)}` : '') : null,
       h('h3', {}, 'États des jobs'),
       h('ul', { class: 'wf-legend' }, STATE_HELP.map(([k, label]) => h('li', {}, statusBadge(k), ' ', label.split(' : ')[1]))));
@@ -1263,7 +1263,7 @@ export async function render({ api, state, params, main, signal }) {
     const top = box.querySelector('ul')?.scrollTop || 0;
     replace(box, h('h3', {}, `Historique (${data.total})`),
       data.items.length ? h('ul', { class: 'wf-live-jobs', 'aria-label': 'Médias passés dans cette brique' }, data.items.map((p) => h('li', {},
-        p.seconds != null ? [statusBadge(p.status), ' '] : null,
+        statusBadge(p.status), ' ',
         p.asset_id ? h('a', { href: `#/assets/${p.asset_id}` }, p.asset_title || p.asset_code) : h('span', { class: 'muted' }, 'sans média'),
         p.asset_code ? h('span', { class: 'muted mono' }, ` ${p.asset_code}`) : null,
         h('div', { class: 'muted' }, p.seconds != null ? [h('strong', {}, shortDuration(p.seconds)), ' dans la brique · '] : null, `${formatDate(p.finished_at)} · `,

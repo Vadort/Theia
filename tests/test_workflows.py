@@ -530,6 +530,7 @@ def test_node_history_lists_past_media_with_time_spent(world):
     assert all(j["previous"] == {"label": "Écrire des métadonnées", "seconds": 90} for j in live)
     trig = client.get(f"{url}/t/history", headers=h["alice"]).json()
     assert trig["total"] == 3 and {p["asset_title"] for p in trig["items"]} == {"r0", "r1", "r2"}
+    assert {p["status"] for p in trig["items"]} == {"running"}                        # déclencheur : état réel du job lancé
     assert client.get(f"{url}/inconnue/history", headers=h["alice"]).status_code == 404
     drain(Session, now=datetime.now(timezone.utc) + timedelta(seconds=120))
     done = client.get(f"{url}/s1/history", headers=h["alice"]).json()

@@ -55,7 +55,11 @@ test('workflows : résumé des briques, durées, erreurs par brique', async () =
   const { progressLabel } = await import('../../mam/ui/static/js/format.js');
   assert.equal(progressLabel({ steps_left: 3, steps_done: 1, status: 'running' }), '3 étapes avant la fin');
   assert.equal(progressLabel({ steps_left: 1, steps_done: 2, status: 'running' }), '1 étape avant la fin');
-  assert.equal(progressLabel({ steps_left: 0, steps_done: 4, status: 'succeeded' }), 'terminé');
+  assert.equal(progressLabel({ steps_left: 0, steps_done: 4, status: 'succeeded' }), '4 étapes faites');
+  assert.equal(progressLabel({ steps_left: 0, steps_done: 1, status: 'failed' }), 'arrêté après 1 étape');
+  assert.equal(progressLabel({ steps_left: 0, steps_done: 2, status: 'running' }), '2 étapes faites');
+  const { statusLabel } = await import('../../mam/ui/static/js/format.js');
+  assert.deepEqual(['succeeded', 'failed', 'cancelled'].map(statusLabel), ['Réussi', 'En échec', 'Abandonné']);
 });
 
 test('canevas des workflows : ports, liens courbes, liens refusés (boucle, déclencheur, doublon)', async () => {

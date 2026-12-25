@@ -141,7 +141,7 @@ function workflowDetails(stats) {
       : h('p', { class: 'muted' }, empty));
   return [
     h('p', {}, `${stats.workflows_enabled} workflow${plural(stats.workflows_enabled)} actif${plural(stats.workflows_enabled)} sur ${stats.workflows_total}. `,
-      `Dernières 24 h : ${stats.last_24h.succeeded} terminé${plural(stats.last_24h.succeeded)}, ${stats.last_24h.failed} en échec`,
+      `Dernières 24 h : ${stats.last_24h.succeeded} réussi${plural(stats.last_24h.succeeded)}, ${stats.last_24h.failed} en échec`,
       stats.avg_duration_seconds !== null ? `, durée moyenne ${shortDuration(stats.avg_duration_seconds)}` : '', '. ',
       `En pause : ${stats.on_hold}. À valider : ${stats.awaiting_approval}.`),
     h('div', { class: 'wf-stat-grid' },

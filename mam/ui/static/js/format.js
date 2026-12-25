@@ -37,7 +37,7 @@ export function formatDate(iso) {
 
 export const STATUS_LABELS = {
   pending: 'En attente', processing: 'En cours', indexed: 'Indexé', failed: 'En échec',
-  ready: 'Prêt', running: 'En action', succeeded: 'Terminé', cancelled: 'Abandonné', waiting: 'En attente', on_hold: 'En pause', joining: 'En attente des branches',
+  ready: 'Prêt', running: 'En action', succeeded: 'Réussi', cancelled: 'Abandonné', waiting: 'En attente', on_hold: 'En pause', joining: 'En attente des branches',
 };
 export const statusLabel = (s) => STATUS_LABELS[s] || s || '—';
 
@@ -189,5 +189,6 @@ export const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de t�
 
 export function progressLabel(run) {
   if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
-  return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
+  const s = run.steps_done > 1 ? 's' : '';           // fini : l'issue (réussi, en échec, abandonné) est dans l'état affiché à côté
+  return ['failed', 'cancelled'].includes(run.status) ? `arrêté après ${run.steps_done} étape${s}` : `${run.steps_done} étape${s} faite${s}`;
 }
