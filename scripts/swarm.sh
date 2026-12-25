@@ -763,8 +763,8 @@ ensure_mounters() {   # services de montage SMB/NFS (Compose, hors pile) : déma
 mounter_healthy() {   # mounter_healthy [COMMANDE…] : storage-mounter sain (jusqu'à 90 s après un (re)démarrage)
   local i state
   for i in $(seq 1 18); do
-    # Un seul relevé par essai : entre deux commandes, le conteneur pouvait passer de « starting » à « healthy » et être dit absent.
-    state=$("$@" docker ps -a --filter name=storage-mounter --format '{{.State}} {{.Status}}' 2>/dev/null) || state=""
+    # Sans espace dans le format : rsh perd les guillemets. Un seul relevé par essai : entre deux commandes, le conteneur pouvait passer de « starting » à « healthy » et être dit absent.
+    state=$("$@" docker ps -a --filter name=storage-mounter --format '{{.State}}/{{.Status}}' 2>/dev/null) || state=""
     case "$state" in
       *"(healthy)"*) return 0 ;;
       *"(health: starting)"*|created*|restarting*) ;;
