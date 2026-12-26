@@ -29,13 +29,19 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['on_hold', 'En pause : attente d’un délai ou d’un événement'], ['failed', 'En échec : relance possible'],
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
+const ADVANCED = 'Avancé';
+
+/** Groupes de la palette : une section par famille, puis les briques pointues de toutes les familles dans « Avancé ». */
+export const brickGroups = (bricks, categories) => [...categories.map((cat) => [cat, bricks.filter((b) => b.category === cat && !b.advanced)]),
+  [ADVANCED, bricks.filter((b) => b.advanced)]].filter(([, items]) => items.length);
+
 /** Briques correspondant à la recherche : nom, catégorie ou description, sans casse ni accents, dans la langue affichée
  *  comme en français ; tous les mots doivent y être. */
 export function filterBricks(bricks, query = '') {
   const norm = (s) => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const terms = norm(query).split(/\s+/).filter(Boolean);
   return bricks.filter((b) => {
-    const text = [b.label, b.category, b.description].map((s) => `${norm(s)} ${norm(translate(s || ''))}`).join(' ');
+    const text = [b.label, b.category, b.description, b.advanced ? ADVANCED : ''].map((s) => `${norm(s)} ${norm(translate(s || ''))}`).join(' ');
     return terms.every((w) => text.includes(w));
   });
 }
@@ -434,7 +440,7 @@ export async function render({ api, state, params, main, signal }) {
     li.addEventListener('drop', (e) => { if (dragged) { e.preventDefault(); mark(null); const id = dragged; dragged = null; reorder(id, w.id, isAfter(e)); } });
     return li;
   };
-  const closedSections = new Set();                  // sections de la palette repliées, gardées tant que la page est ouverte
+  const closedSections = new Set([ADVANCED]);        // sections de la palette repliées, gardées tant que la page est ouverte
   const drawSide = () => {
     setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
@@ -442,11 +448,11 @@ export async function render({ api, state, params, main, signal }) {
       const list = h('div');
       const drawBricks = () => {
         const found = filterBricks(available, brickQuery);
-        const groups = catalog.categories.map((cat) => [cat, found.filter((b) => b.category === cat)]).filter(([, l]) => l.length);
-        replace(list, groups.length ? groups.map(([cat, items]) => h('details', { class: `wf-palette-group ${items[0].tone}`, open: Boolean(brickQuery) || !closedSections.has(cat),
+        const groups = brickGroups(found, catalog.categories);
+        replace(list, groups.length ? groups.map(([cat, items]) => h('details', { class: `wf-palette-group ${cat === ADVANCED ? '' : items[0].tone}`, open: Boolean(brickQuery) || !closedSections.has(cat),
           ontoggle: (e) => { if (!brickQuery) closedSections[e.currentTarget.open ? 'delete' : 'add'](cat); } },
           h('summary', {}, h('span', { class: 'wf-palette-name' }, cat), h('span', { class: 'wf-palette-count' }, String(items.length))),
-          items.map((b) => h('button', { type: 'button', class: 'wf-palette-brick', draggable: 'true', title: b.description,
+          items.map((b) => h('button', { type: 'button', class: `wf-palette-brick ${b.tone}`, draggable: 'true', title: b.description,
             ondragstart: (e) => { e.dataTransfer.setData('application/x-theia-brick', b.key); e.dataTransfer.effectAllowed = 'copy'; },
             onclick: () => { canvas.addNode(b.key); announce(`Brique « ${b.label} » ajoutée.`); } },
           h('span', { class: 'wf-node-icon', 'aria-hidden': 'true' }, icon(b.icon, { size: 16 })), b.label)))) : h('p', { class: 'muted' }, 'Aucune brique ne correspond.'));

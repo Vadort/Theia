@@ -1396,7 +1396,7 @@ a.subclip-open:hover .subclip-thumb img { transform: scale(1.06); }
 .wf-dot.wf-on { background: var(--ok); }
 .wf-brick-search { width: 100%; box-sizing: border-box; }
 .wf-side-hint, .wf-brick-search + .help { margin: .4rem 0 .5rem; font-size: .76rem; }
-.wf-palette-group { margin-top: .55rem; }
+.wf-palette-group { --tone: var(--muted); margin-top: .55rem; }
 .wf-palette-group > summary { display: flex; align-items: center; gap: .45rem; padding: .3rem .2rem; cursor: pointer; list-style: none; border-radius: var(--radius);
   font-size: .8rem; font-weight: 650; color: var(--tone); }
 .wf-palette-group > summary::-webkit-details-marker { display: none; }

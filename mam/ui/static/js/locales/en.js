@@ -566,6 +566,7 @@ export const EN = {
 "Autres jobs (jours)": "Other jobs (days)",
 "Avancement": "Progress",
 "Avancement inconnu": "Progress unknown",
+"Avancé": "Advanced",
 "Avant :": "Before:",
 "Avec Matrix, ces échecs arrivent dans le salon : il faut un canal courriel pour écrire à l’utilisateur.": "With Matrix, these failures go to the room: an email channel is needed to write to the user.",
 "Avec accès": "With access",

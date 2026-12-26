@@ -1109,8 +1109,29 @@ def test_every_brick_is_placed_in_a_palette_section():
     assert len(placed) == len(set(placed)) and set(placed) == known
     assert [b["key"] for b in bricks.catalog()] == placed
     assert set(bricks.PALETTE["Déclencheurs"]) == set(bricks.TRIGGERS)
+    assert set(bricks.ACTIONS) >= bricks.ADVANCED == {b["key"] for b in bricks.catalog() if b["advanced"]}
     css = (Path(__file__).resolve().parent.parent / "mam/ui/static/css/app.css").read_text()
     assert all(f".wf-tone-{i} " in css for i in range(len(bricks.CATEGORIES)))
+
+
+def test_run_list_matches_the_run_page(world):
+    """Liste des jobs : étapes finies comptées par la base, graphe lu pour les seuls jobs en cours ; mêmes valeurs que la fiche du job."""
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    runs = [client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(add_asset(Session, ids["rushes"]))}).json()["id"] for _ in range(3)]
+    with Session() as s:
+        now = datetime.now(timezone.utc)
+        for n, status in ((0, "running"), (1, "succeeded")):
+            run = s.get(WorkflowRun, uuid.UUID(runs[n]))
+            run.status = status
+            first = s.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id)).first()
+            first.status, first.finished_at = "succeeded", now
+        s.commit()
+    listed = client.get("/workflow-runs", headers=h["alice"]).json()
+    assert listed["total"] == 3 and {r["id"] for r in listed["items"]} == set(runs)
+    for item in listed["items"]:
+        assert item == {**client.get(f"/workflow-runs/{item['id']}", headers=h["alice"]).json(), "steps": None}
+    assert [client.get(f"/workflow-runs?status={s}", headers=h["alice"]).json()["total"] for s in ("running", "succeeded", "failed")] == [2, 1, 0]
 
 
 def test_run_only_capability(world):

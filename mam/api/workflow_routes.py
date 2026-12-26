@@ -25,7 +25,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, defer, load_only
+from sqlalchemy.orm.attributes import set_committed_value
 
 from mam.api.deps import audit_event, get_db, get_session_principal, require_any_capability, require_capability
 from mam.auth import Principal
@@ -276,17 +277,19 @@ def _label(key: str) -> str:
 
 
 def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_steps: bool = False,
-             manage: bool = False, steps: list[WorkflowStep] | None = None) -> RunOut:
-    """`steps` : étapes déjà chargées (liste d'exécutions, _steps_of), sinon lues ici."""
+             manage: bool = False, progress: tuple[list[WorkflowStep], set[str], int] | None = None) -> RunOut:
+    """`progress` : avancement déjà lu (liste d'exécutions, _progress_of), sinon les étapes sont lues ici."""
     wf = wf or db.get(Workflow, run.workflow_id)
     asset = db.get(Asset, run.asset_id) if run.asset_id else None
-    if steps is None:
+    steps = []
+    if progress is None:
         steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
-    active = [s for s in steps if s.status in ACTIVE_STEP]
+        succeeded = [s.node_id for s in steps if s.status == "succeeded"]
+        progress = [s for s in steps if s.status in ACTIVE_STEP], set(succeeded), len(succeeded)
+    active, done, steps_done = progress
     if run.status in ACTIVE_RUN:
         kinds = {"ready" if s.status == "running" and (s.output or {}).get("waiting") else s.status for s in active}
         state = "running" if "running" in kinds else "waiting" if "ready" in kinds or not kinds else "on_hold"   # jonction : suit ses branches
-        done = {s.node_id for s in steps if s.status == "succeeded"}
         left = max((bricks.steps_to_end(run.graph, s.node_id, done) for s in active), default=0)
     else:
         state, left = run.status, 0
@@ -295,22 +298,32 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
         asset_id=run.asset_id, asset_code=asset.code if asset else None, asset_title=asset.title if asset else None,
         triggered_by=run.triggered_by, subclip_id=run.subclip_id, subclip_title=run.subclip_title, clip_in=run.clip_in,
         clip_out=run.clip_out, status=run.status, state=state, priority=name_of(run.priority),
-        steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
+        steps_done=steps_done, steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
         steps=[_step_out(s, manage) for s in steps] if with_steps else None)
 
 
-def _steps_of(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[WorkflowStep]]:
-    """Étapes de plusieurs exécutions, en deux requêtes quel que soit leur nombre. Résultats et paramètres (JSON parfois
-    lourds) lus seulement pour les étapes actives : les autres ne servent qu'à compter."""
-    steps: dict[uuid.UUID, list[WorkflowStep]] = {i: [] for i in run_ids}
-    light = load_only(WorkflowStep.run_id, WorkflowStep.position, WorkflowStep.node_id, WorkflowStep.brick, WorkflowStep.status)
-    active = WorkflowStep.status.in_(ACTIVE_STEP)
-    for query in (select(WorkflowStep).where(active), select(WorkflowStep).where(~active).options(light)):
-        for s in db.scalars(query.where(WorkflowStep.run_id.in_(run_ids))) if run_ids else ():
-            steps[s.run_id].append(s)
-    return {i: sorted(found, key=lambda s: s.position) for i, found in steps.items()}
+def _progress_of(db: Session, runs: list[WorkflowRun]) -> dict[uuid.UUID, tuple[list[WorkflowStep], set[str], int]]:
+    """Avancement de plusieurs exécutions : (étapes actives, briques faites, nombre d'étapes faites). Requêtes en nombre fixe, étapes finies
+    seulement comptées par la base ; graphe et briques faites lus pour les seules exécutions en cours (le reste à faire en dépend)."""
+    ids, running = [r.id for r in runs], [r.id for r in runs if r.status in ACTIVE_RUN]
+    if not ids:
+        return {}
+    done = WorkflowStep.status == "succeeded"
+    counts = dict(db.execute(select(WorkflowStep.run_id, func.count()).where(done, WorkflowStep.run_id.in_(ids)).group_by(WorkflowStep.run_id)).all())
+    active: dict[uuid.UUID, list[WorkflowStep]] = {i: [] for i in ids}
+    for s in db.scalars(select(WorkflowStep).where(WorkflowStep.status.in_(ACTIVE_STEP), WorkflowStep.run_id.in_(ids)).order_by(WorkflowStep.position)):
+        active[s.run_id].append(s)
+    nodes: dict[uuid.UUID, set[str]] = {i: set() for i in ids}
+    if running:
+        for run_id, node in db.execute(select(WorkflowStep.run_id, WorkflowStep.node_id).where(done, WorkflowStep.run_id.in_(running))):
+            nodes[run_id].add(node)
+        graphs = dict(db.execute(select(WorkflowRun.id, WorkflowRun.graph).where(WorkflowRun.id.in_(running))).all())
+        for r in runs:
+            if r.id in graphs:
+                set_committed_value(r, "graph", graphs[r.id])
+    return {i: (active[i], nodes[i], counts.get(i, 0)) for i in ids}
 
 
 def _step_out(s: WorkflowStep, manage: bool = False) -> StepOut:
@@ -824,16 +837,16 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
         if status_filter not in RUN_STATUSES:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "état inconnu")
         base = base.where(WorkflowRun.status.in_(ACTIVE_RUN) if status_filter == "running" else WorkflowRun.status == status_filter)
-    total = db.scalar(select(func.count()).select_from(base.subquery()))
-    runs = db.scalars(base.order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit).offset(offset)).all()
+    total = sum(counts[s] for s in (RUN_STATUSES if not status_filter else ACTIVE_RUN if status_filter == "running" else (status_filter,)))
+    runs = db.scalars(base.options(defer(WorkflowRun.graph)).order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit).offset(offset)).all()
     names = {w.id: w for w in db.scalars(select(Workflow).where(Workflow.id.in_({r.workflow_id for r in runs})))}
-    steps = _steps_of(db, [r.id for r in runs])
+    progress = _progress_of(db, runs)
     # Médias chargés d'un coup : gardés par la session, où _run_out les retrouve sans nouvelle requête.
     assets = db.scalars(select(Asset).where(Asset.id.in_({r.asset_id for r in runs if r.asset_id}))
                         .options(load_only(Asset.id, Asset.code, Asset.title))).all()
-    items = [_run_out(db, r, names.get(r.workflow_id), steps=steps[r.id]) for r in runs]
+    items = [_run_out(db, r, names.get(r.workflow_id), progress=progress[r.id]) for r in runs]
     del assets
-    return RunListOut(items=items, total=total or 0, counts=counts)
+    return RunListOut(items=items, total=total, counts=counts)
 
 
 @router.get("/workflow-runs/{run_id}", response_model=RunOut)

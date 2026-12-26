@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam, withoutExit } from '../../mam/ui/static/js/views/workflows.js';
+import { brickGroups, filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam, withoutExit } from '../../mam/ui/static/js/views/workflows.js';
 
 const brick = JSON.parse(readFileSync(new URL('./fixtures/transcode-brick.json', import.meta.url)));
 const param = (key) => brick.params.find((p) => p.key === key);
@@ -26,6 +26,15 @@ test('recherche de briques : nom, catégorie ou description, sans accents', () =
   assert.deepEqual(found('video resolution'), ['a']);
   assert.deepEqual(found('son texte'), ['b']);
   assert.deepEqual(found('video texte'), []);
+});
+
+test('palette : les briques pointues sont réunies en bas, dans « Avancé »', () => {
+  const bricks = [{ key: 'a', category: 'Conversion' }, { key: 'b', category: 'Conversion', advanced: true }, { key: 'c', category: 'Logique', advanced: true },
+    { key: 'd', category: 'Livraison' }];
+  const groups = (list) => brickGroups(list, ['Conversion', 'Logique', 'Livraison']).map(([cat, items]) => [cat, items.map((b) => b.key).join('')]);
+  assert.deepEqual(groups(bricks), [['Conversion', 'a'], ['Livraison', 'd'], ['Avancé', 'bc']]);
+  assert.deepEqual(groups(bricks.slice(0, 1)), [['Conversion', 'a']]);
+  assert.deepEqual(filterBricks(bricks, 'avance').map((b) => b.key), ['b', 'c']);
 });
 
 test('codecs proposés selon le conteneur, réglages selon le codec', () => {

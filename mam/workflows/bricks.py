@@ -54,6 +54,11 @@ PALETTE = {
                              "event.wait", "flow.schedule", "var.set", "var.regex", "script.run", "log", "end"),
 }
 CATEGORIES = list(PALETTE)
+# Briques pointues, réunies dans « Avancé » en bas de la palette, replié : elles gardent leur section (couleur, documentation).
+ADVANCED = frozenset({
+    "media.master", "media.convert", "media.upscale", "media.compare", "media.conform", "media.pse", "media.ocr", "media.checksum",
+    "asset.restore_part", "derivatives.regenerate", "metadata.sidecar", "metadata.write", "tams.send", "tams.import", "http.request",
+    "flow.foreach", "flow.schedule", "event.wait", "var.regex", "script.run"})
 _PLACE = {key: (section, i) for section, keys in PALETTE.items() for i, key in enumerate(keys)}
 CONDITIONS = {"equals": "est égal à", "contains": "contient", "not_empty": "est renseigné", "empty": "est vide"}
 DELETE_MODES = {"asset": "L'asset seulement (l'original reste sur son stockage SMB/NFS)",
@@ -141,7 +146,8 @@ class Brick:
 
     def public(self) -> dict:
         return {"key": self.key, "kind": self.kind, "label": self.label, "description": self.description,
-                "icon": self.icon, "category": _PLACE[self.key][0] if self.key in _PLACE else CATEGORIES[-1], "needs_asset": self.needs_asset,
+                "icon": self.icon, "category": _PLACE[self.key][0] if self.key in _PLACE else CATEGORIES[-1],
+                "advanced": self.key in ADVANCED, "needs_asset": self.needs_asset,
                 "outputs": [{"key": k, "label": lbl} for k, lbl in self.outputs],
                 "produces": [{"key": k, "label": lbl} for k, lbl in self.produces],
                 "params": [{k: v for k, v in p.__dict__.items() if v is not None} for p in self.params]}
