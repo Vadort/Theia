@@ -36,7 +36,7 @@ NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
 
 # Travaux qui lisent le CONTENU du média : sur un subclip, ils ne lisent que le segment (FFmpeg -ss / -to sur l'original
 # ou le proxy). Les autres (copie, dépôt, empreinte, conformité, fichier compagnon…) portent sur le fichier entier.
-CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes", "ocr"}
+CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes", "ocr", "compare"}
 
 
 def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
@@ -214,7 +214,7 @@ def with_grouped(out: dict, result: dict) -> dict:
 
 # Fichiers produits qui ne sont pas des médias (sous-titres, rapports…) : jamais pris comme « dernier fichier produit »
 # par une brique de traitement audio/vidéo.
-NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "txt", "json", "xml", "csv", "pdf", "html", "png"}
+NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "stl", "scc", "txt", "json", "xml", "csv", "pdf", "html", "png"}
 
 
 PROXY_WAIT_SECONDS = 15
@@ -684,7 +684,7 @@ def produced_subtitles(ctx: StepContext) -> dict[str, dict]:
         files = list(out["files"].values()) if isinstance(out.get("files"), dict) else []
         for f in [out.get("file"), *files]:
             ext = (f.get("ext") or "").lower() if isinstance(f, dict) and f.get("key") else ""
-            if ext in ("srt", "vtt", "ass", "ttml") or (ext == "txt" and step.brick == "media.transcribe"):
+            if ext in ("srt", "vtt", "ass", "ttml", "stl", "scc") or (ext == "txt" and step.brick == "media.transcribe"):
                 found.setdefault(ext, f)
     return found
 
@@ -830,7 +830,7 @@ def _run_deposit(ctx: StepContext) -> dict:
                          "ou en lecture seule)")
     if ctx.params.get("source") == "transcripts":
         subs = produced_subtitles(ctx)
-        files = [subs[x] for x in ("srt", "vtt", "txt") if x in subs]
+        files = [subs[x] for x in ("srt", "vtt", "txt", "stl", "scc") if x in subs]
         if not files:
             raise BrickError(NO_TRANSCRIPT)
     else:

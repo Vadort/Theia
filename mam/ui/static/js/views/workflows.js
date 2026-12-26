@@ -94,8 +94,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     }
     case 'webhook.receive': return `appel externe${p.secret ? ' signé' : ''} · ${p.per_minute || 60}/min au plus`;
     case 'folder.watch': {
-      const src = watchStorages.find((x) => x.id === p.storage_id)?.name;
-      if (!src || !p.path) return 'stockage et dossier à choisir';
+      const src = p.place === 'remote' ? deliveryTargets.find((x) => x.id === p.target_id)?.name : watchStorages.find((x) => x.id === p.storage_id)?.name;
+      if (!src || !p.path) return p.place === 'remote' ? 'serveur et dossier à choisir' : 'stockage et dossier à choisir';
       const dest = (p.target || 'object') === 'storage'
         ? (copyStorages.find((x) => x.id === p.dest_storage_id)?.name || 'stockage à choisir') : (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir');
       return `${src} › ${p.path}${p.include_subfolders === false ? '' : ' (et sous-dossiers)'}${p.sidecar && p.sidecar !== 'none' ? ' + XML/JSON' : ''} → ${dest}${p.source === 'delete' ? ' · original supprimé' : ''}`;
@@ -141,6 +141,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const name = depositStorages.find((s) => s.id === p.storage_id)?.name || 'stockage';
       return `${choice('source', p.source || 'last')} → ${name}${p.subdir ? ` / ${p.subdir}` : ''}`;
     }
+    case 'media.compare':
+      return `${choice('compared', p.compared || 'last')} / ${choice('reference', p.reference || 'original')}`;
     case 'metadata.write':
       return `${choice('format', p.format || 'xml')} → à côté de l'original`;
     case 'delivery.send': {

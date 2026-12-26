@@ -49,7 +49,7 @@ export function mosCard({ api, signal }) {
       h('p', { class: 'help' }, 'Relie Theia au logiciel de conduite de la rédaction (ENPS, iNEWS, Octopus…) par le protocole ouvert MOS. Le journaliste choisit un média de Theia dans sa conduite ; Theia lui dit s’il est prêt et montre les vidéos qui manquent.'),
       data.enabled && !data.online ? h('p', { class: 'notice notice-warn' }, 'Le service « mos-gateway » ne répond pas.') : null,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: 'mos-on' }, 'Activer le lien avec la rédaction')),
-      field('mos-id', 'Identifiant de Theia (mosID)', name, 'Le même que dans le logiciel de la rédaction.'),
+      field('mos-id', 'Identifiant de Theia (mosID)', name),
       h('fieldset', { class: 'mos-folders' }, h('legend', {}, 'Dossiers proposés à la rédaction'),
         h('p', { class: 'help' }, 'Leurs sous-dossiers sont compris. La rédaction reçoit le titre, la durée et l’état des médias, jamais le fichier.'),
         h('div', { class: 'mos-folder-list' }, data.folders.map((f) => {

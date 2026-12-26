@@ -47,7 +47,7 @@ PALETTE = {
     "Conversion": ("media.transcode", "media.rewrap", "media.convert", "media.upscale", "media.downscale", "media.audiomap",
                    "media.loudness", "media.timecode"),
     "Habillage et sous-titres": ("media.overlay", "media.slate", "media.transcribe", "media.subtitles"),
-    "Analyse et contrôle": ("media.qc", "media.conform", "media.analyze", "media.detect", "media.pse", "media.ocr", "media.checksum",
+    "Analyse et contrôle": ("media.qc", "media.compare", "media.conform", "media.analyze", "media.detect", "media.pse", "media.ocr", "media.checksum",
                             "report.create"),
     "Livraison et échanges": ("send.to", "media.deposit", "delivery.send", "tams.send", "tams.import", "http.request", "notify.send"),
     "Logique et variables": ("flow.condition", "flow.split", "flow.join", "flow.foreach", "flow.call", "user.approve", "wait",
@@ -524,6 +524,7 @@ SEND_REPORTS = {"none": "Non", "pdf": "PDF (même nom, _rapport.pdf)", "html": "
 
 
 SEND_SUBTITLES = {"none": "Aucun", "srt": "SRT (même nom, .srt)", "vtt": "WebVTT (même nom, .vtt)",
+                  "stl": "EBU-STL (même nom, .stl)", "scc": "SCC (même nom, .scc)",
                   "all": "Tous les formats produits"}
 
 SIDECARS = {"none": "Aucun", "json": "JSON (même nom, .json)", "xml": "XML (même nom, .xml)"}
@@ -1664,5 +1665,6 @@ import mam.workflows.events  # noqa: E402,F401
 import mam.workflows.composition  # noqa: E402,F401
 import mam.workflows.triggers  # noqa: E402,F401
 import mam.workflows.remote_bricks  # noqa: E402,F401
+import mam.workflows.compare_bricks  # noqa: E402,F401
 import mam.workflows.tams  # noqa: E402,F401
 import mam.workflows.ocr  # noqa: E402,F401

@@ -309,3 +309,104 @@ def test_media_of_an_existing_archive_storage(media_world, monkeypatch, read_onl
     scan()
     with Session() as s:
         assert s.scalar(select(Asset.id).where(Asset.storage_id == sid)) is None
+
+
+# --- Watch folder sur un serveur distant -------------------------------------------------------------------------------
+
+class FakeServer:
+    """Serveur en mémoire : {chemin complet : [contenu, date]}."""
+
+    def __init__(self, files):
+        self.files, self.down = files, False
+
+    def __call__(self, target, trust_any=False):
+        if self.down:
+            raise ConnectionError("connexion refusée")
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def listing(self, path, recursive, limit):
+        return {p: (len(d), t) for p, (d, t) in self.files.items() if p.startswith(path + "/") and (recursive or "/" not in p[len(path) + 1:])}
+
+    def size(self, path):
+        return len(self.files[path][0])
+
+    def get(self, path, writer, report=None):
+        return writer.write(self.files[path][0])
+
+    def delete(self, path):
+        del self.files[path]
+
+
+def _remote_watch(media_world, monkeypatch, files, **params):  # noqa: F811
+    from mam.workflows.triggers import WatchFolders
+    from tests.test_workflow_triggers import Clock
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        s.commit()
+    assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [SFTP]}).status_code == 200
+    server = FakeServer(files)
+    monkeypatch.setattr(transfer, "connect", server)
+    trigger = {"id": "t", "brick": "folder.watch", "x": 0, "y": 0, "params": {
+        "place": "remote", "target_id": "client", "path": "entrees", "stable_seconds": 30, "target": "object", "folder_id": str(ids["prets"]), **params}}
+    r = client.post("/workflows", headers=h["alice"], json={"name": "Arrivées", "graph": {
+        "nodes": [trigger, node("n", "log", message="{var.watch.storage} {var.watch.path}")], "edges": [link("t", "n")]}})
+    clock = Clock()
+    return r, server, WatchFolders(runner(), clock=clock), clock
+
+
+def test_watch_remote_server_imports_once(media_world, monkeypatch, secret_key):  # noqa: F811
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    r, server, watch, clock = _remote_watch(media_world, monkeypatch, {
+        "/livraisons/entrees/jour/sujet.mp4": [b"MEDIA" * 50, 1.0], "/livraisons/entrees/copie.mp4.part": [b"x", 1.0],
+        "/livraisons/entrees/archive.mp4": [b"archive", 1.0]})
+    assert r.status_code == 201, r.text
+    wf_id = uuid.UUID(r.json()["id"])
+    with Session() as s:                                        # original archivé par Theia sur ce serveur : jamais repris
+        a = s.get(Asset, add_asset(Session, ids["rushes"], "ancien"))
+        a.archive = {"kind": "remote", "target_id": "client", "path": "/livraisons/entrees/archive.mp4"}
+        s.commit()
+    assert watch.poll_workflow(wf_id) == 0
+    clock.advance(35)
+    server.down = True
+    assert watch.poll_workflow(wf_id) == 0                      # serveur coupé : rien n'est perdu
+    server.down = False
+    assert watch.poll_workflow(wf_id) == 1
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        asset = s.get(Asset, run.asset_id)
+        assert asset.filename == "sujet.mp4" and asset.folder_id == ids["prets"]
+        assert run.triggered_by == "folder.watch"
+    assert base.objects[f"originals/{asset.id}"][0] == b"MEDIA" * 50 and "/livraisons/entrees/jour/sujet.mp4" in server.files
+    clock.advance(100)
+    assert watch.poll_workflow(wf_id) == 0
+    # Serveur employé par un workflow : ne peut pas être retiré sans prévenir.
+    assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": []}).status_code in (409, 422)
+
+
+def test_watch_remote_server_to_storage_and_delete(media_world, monkeypatch, secret_key):  # noqa: F811
+    from tests.test_workflow_media import add_storage
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    dest = add_storage(Session, ids, tmp_path)
+    r, server, watch, clock = _remote_watch(media_world, monkeypatch, {
+        "/livraisons/entrees/plan.mov": [b"PLAN" * 9, 1.0], "/livraisons/entrees/plan.json": [b'{"titre": "x"}', 1.0]},
+        target="storage", dest_storage_id=str(dest), source="delete", conflict="rename", sidecar="auto")
+    assert r.status_code == 201, r.text
+    wf_id = uuid.UUID(r.json()["id"])
+    watch.poll_workflow(wf_id)
+    clock.advance(35)
+    assert watch.poll_workflow(wf_id) == 1
+    assert (tmp_path / str(dest) / "plan.mov").read_bytes() == b"PLAN" * 9
+    assert "/livraisons/entrees/plan.mov" not in server.files
+    assert not [k for k in base.objects if "watch/" in k]       # copie de passage retirée
+
+
+def test_watch_remote_validation(media_world, monkeypatch, secret_key):  # noqa: F811
+    r, *_ = _remote_watch(media_world, monkeypatch, {}, target_id="absent", path="")
+    assert r.status_code == 422 and "target_id" in r.text and "path" in r.text

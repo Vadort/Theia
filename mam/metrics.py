@@ -69,7 +69,7 @@ GPU = {key: Gauge(f"mam_gpu_{name}", text, ["node", "gpu", "model"], multiproces
 WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
                         "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "restore_part", "unarchive", "ocr",
-                        "tams_send", "tams_import")
+                        "tams_send", "tams_import", "compare", "master", "assemble")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
                          "(done, failed, retry, cancelled)", ["kind", "outcome"])
 WORKFLOW_MEDIA_PHASES = ("wait", "ffmpeg", "other")

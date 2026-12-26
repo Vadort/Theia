@@ -521,7 +521,7 @@ def _targets_usage(db: Session) -> dict[str, list[str]]:
     for wf in db.scalars(_select(Workflow).order_by(Workflow.name)):
         for n in (wf.graph or {}).get("nodes") or []:
             tid = (n.get("params") or {}).get("target_id")
-            if tid and n.get("brick") in ("delivery.send", "asset.archive", "tams.send", "tams.import"):
+            if tid and n.get("brick") in ("delivery.send", "asset.archive", "tams.send", "tams.import", "folder.watch"):
                 usage.setdefault(tid, [])
                 if wf.name not in usage[tid]:
                     usage[tid].append(wf.name)

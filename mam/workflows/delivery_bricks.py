@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import uuid
 
 from sqlalchemy import delete, select
@@ -15,6 +16,7 @@ from mam.models import AssetAttachment, AssetMarker, Folder, WorkflowRun, Workfl
 from mam.permissions import Right
 from mam.workflows import delivery_ops as dops
 from mam.workflows import media, media_ops
+from mam.workflows import subtitle_formats as sf
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, StepContext, _check_right,
                                   _require_asset, render_template, template_errors)
 from mam.workflows.media_bricks import await_job, safe_name, source_file
@@ -142,7 +144,18 @@ def _validate_subtitles(db: Session, principal: Principal, params: dict) -> dict
            "output": media_ops._profile_opts(params, e)["profile"],
            "text_size": _num(params, "text_size", 5, 2, 12, e), "position": _choice(params, "position", "bottom", dops.SUB_POSITIONS, e),
            "margin": _num(params, "margin", 5, 0, 30, e), "box": bool(params.get("box", True)),
-           "filename": str(params.get("filename") or "")[:200]}
+           "filename": str(params.get("filename") or "")[:200],
+           "page": str(params.get("page") or "").strip(), "sub_start": str(params.get("sub_start") or "").strip(),
+           "tc_start": str(params.get("tc_start") or "").strip(),
+           "stl_fps": _choice(params, "stl_fps", "25", STL_RATES, e),
+           "stl_display": _choice(params, "stl_display", "teletext", sf.STL_DISPLAY, e)}
+    if out["page"] and not re.fullmatch(r"[1-8]\d\d", out["page"]):
+        e["page"] = "page Teletext de 100 à 899"
+    for key in ("sub_start", "tc_start"):
+        try:
+            sf.parse_start(out[key])
+        except ValueError as exc:
+            e[key] = str(exc)
     if out["sub_source"] == "asset" and not out["sub_asset"]:
         e["sub_asset"] = "indiquez l'ID court du média sous-titre (ex. A1B2C3)"
     _templates(params, ("filename", "sub_asset"), e)
@@ -151,13 +164,16 @@ def _validate_subtitles(db: Session, principal: Principal, params: dict) -> dict
     return out
 
 
+STL_RATES = {"25": "25 images par seconde (STL25.01)", "30": "29,97 images par seconde (STL30.01)"}
+
+
 def _subtitle_file(ctx: StepContext) -> dict:
     if ctx.params.get("sub_source") == "asset":
         from mam.workflows.advanced_bricks import find_asset
         a = find_asset(ctx, render_template(ctx.params["sub_asset"], ctx))
         ext = os.path.splitext(a.filename or "")[1].lstrip(".").lower()
         if ext not in dops.SUB_EXTS:
-            raise BrickError(f"« {a.filename} » n'est pas un sous-titre lisible (SRT, WebVTT, ASS)")
+            raise BrickError(f"« {a.filename} » n'est pas un sous-titre lisible (SRT, WebVTT, ASS, EBU-STL, SCC)")
         return {"key": a.storage_key, "ext": ext, "name": a.filename}
     for step in _done_steps(ctx):
         out = step.output or {}
@@ -171,11 +187,12 @@ def _subtitle_file(ctx: StepContext) -> dict:
 def _run_subtitles(ctx: StepContext) -> dict:
     o = dict(ctx.params)
     if (ctx.output or {}).get("media_job") is None:
-        sub = _subtitle_file(ctx)
+        inside = o.get("sub_source") == "video"
+        sub = {} if inside else _subtitle_file(ctx)
         asset = ctx.asset
-        params: dict = {"options": o, "sub_key": sub["key"], "sub_ext": (sub.get("ext") or "srt").lower()}
+        params: dict = {"options": o, "sub_key": sub.get("key"), "sub_ext": (sub.get("ext") or "srt").lower()}
         src = None
-        if o["mode"] != "convert":
+        if o["mode"] != "convert" or inside:
             asset = _require_asset(ctx)
             _readable_folder(ctx, asset)
             src = media_source(ctx, o.get("source", "original"))
@@ -198,7 +215,7 @@ def _run_subtitles(ctx: StepContext) -> dict:
         await_job(ctx, "subtitles", params, {"source": (src or {}).get("label")})
     job = await_job(ctx, "subtitles", {})
     if (job.result or {}).get("empty"):
-        return {"message": "aucune réplique dans les sous-titres (transcription sans parole) : étape sans effet"}
+        return {"message": "aucune réplique dans les sous-titres : étape sans effet"}
     f = (job.result or {}).get("file") or {}
     return {"file": f, "message": f"{dops.SUB_MODES[o['mode']].split(' (')[0]} : {f.get('name', '')}"}
 
@@ -594,16 +611,27 @@ DELIVERY_ACTIONS = {
                        _validate_loudness, _run_loudness),
     "media.subtitles": (Brick("media.subtitles", "action", "Sous-titres",
                               "Incruste les sous-titres dans l'image, les intègre comme piste (MP4, MOV, MKV) ou convertit "
-                              "le fichier (SRT, WebVTT, TTML, ASS). Sous-titres : ceux de la brique « Transcription », ou un "
-                              "média sous-titre de Theia.", "list", "Traitements",
+                              "le fichier (SRT, WebVTT, TTML, ASS, EBU-STL, SCC). Sous-titres : ceux de la brique « Transcription », "
+                              "un média sous-titre de Theia, ou ceux que contient la vidéo (Teletext, CEA-608, piste).", "list", "Traitements",
                               (Param("mode", "choice", "Opération", default="embed", choices=dops.SUB_MODES),
                                Param("sub_source", "choice", "Sous-titres", default="last", choices=dops.SUB_SOURCES),
                                Param("sub_asset", "template", "Média sous-titre (ID court)", when=_w("sub_source", "asset"),
-                                     help="SRT, WebVTT ou ASS déposé dans Theia ; ID visible sur sa fiche."),
-                               Param("source", "choice", "Vidéo", default="original", choices=media.SOURCES, when=_w("mode", "burn", "embed")),
+                                     help="SRT, WebVTT, ASS, EBU-STL ou SCC déposé dans Theia ; ID visible sur sa fiche."),
+                               Param("sub_start", "text", "Timecode de début de ces sous-titres", when=_w("sub_source", "asset"),
+                                     help="EBU-STL et SCC : timecode de la première image, ex. 10:00:00:00. Vide : celui inscrit "
+                                          "dans l'EBU-STL, sinon 00:00:00:00."),
+                               Param("page", "text", "Page Teletext", when=_w("sub_source", "video"),
+                                     help="Ex. 888. Vide : les pages de sous-titres."),
+                               Param("source", "choice", "Vidéo", default="original", choices=media.SOURCES),
                                Param("format", "choice", "Format produit", default="vtt", choices=dops.SUB_FORMATS, when=_w("mode", "convert")),
+                               Param("tc_start", "text", "Timecode de la première image", when=_w("format", "stl", "scc"), when_also=_w("mode", "convert"),
+                                     help="Ex. 10:00:00:00 pour un PAD. Vide : 00:00:00:00."),
+                               Param("stl_display", "choice", "Type d'EBU-STL", default="teletext", choices=sf.STL_DISPLAY,
+                                     when=_w("format", "stl"), when_also=_w("mode", "convert")),
+                               Param("stl_fps", "choice", "Cadence de l'EBU-STL", default="25", choices=STL_RATES,
+                                     when=_w("format", "stl"), when_also=_w("mode", "convert")),
                                Param("container", "choice", "Conteneur", default="same", choices=dops.SUB_EMBED_CONTAINERS, when=_w("mode", "embed")),
-                               Param("language", "choice", "Langue de la piste", default="fra", choices=dops.SUB_LANGUAGES, when=_w("mode", "embed")),
+                               Param("language", "choice", "Langue", default="fra", choices=dops.SUB_LANGUAGES),
                                Param("output", "choice", "Format de sortie", default="h264_web", choices=media_ops.OUTPUT_PROFILES, when=_w("mode", "burn")),
                                Param("text_size", "number", "Taille du texte (% de la hauteur)", default=5, min=2, max=12, when=_w("mode", "burn")),
                                Param("position", "choice", "Position", default="bottom", choices=dops.SUB_POSITIONS, when=_w("mode", "burn")),

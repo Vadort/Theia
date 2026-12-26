@@ -1387,7 +1387,7 @@ class MediaRunner:
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
                    "restore": self._restore, "restore_part": self._restore_part, "unarchive": self._unarchive, "ocr": self._ocr,
-                   "tams_send": self._tams_send, "tams_import": self._tams_import}.get(kind)
+                   "tams_send": self._tams_send, "tams_import": self._tams_import, "compare": self._compare}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -1979,21 +1979,29 @@ class MediaRunner:
         """Sous-titres : incrustation (réencodée), piste intégrée (flux copiés) ou conversion de format."""
         from mam.workflows import delivery_ops as dops
         from mam.workflows import media_ops as ops
+        from mam.workflows import subtitle_formats as sf
         o = p["options"]
         with self.workspace() as work:
-            sub = os.path.join(work, f"subs.{p['sub_ext']}")
-            self._fetch(job_id, p["sub_key"], sub, 0, 2)
+            src, info = None, {"streams": [], "format": {}}
+            mode = nvenc = None
+            if not p.get("sub_key"):
+                src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+                self._fetch(job_id, p["source_key"], src, 0, 6)
+                info = self._probe(src)
+                sub = self._embedded_subtitles(job_id, src, info, work, o.get("page") or "")
+            else:
+                sub = os.path.join(work, f"subs.{p['sub_ext']}")
+                self._fetch(job_id, p["sub_key"], sub, 0, 2)
+                sub = self._readable_subtitles(sub, p["sub_ext"], o.get("sub_start") or "")
             with open(sub, "rb") as f:
                 if not dops.has_cues(f.read(4 * 1024 * 1024)):
                     return {"empty": True}                 # aucune réplique (transcription sans parole) : rien à faire
-            src, info = None, {"streams": [], "format": {}}
-            mode = nvenc = None
-            if o["mode"] != "convert":
+            if o["mode"] != "convert" and src is None:
                 src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
                 self._fetch(job_id, p["source_key"], src, 2, 8)
                 info = self._probe(src)
-                if not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
-                    raise JobFailed("la source n'a pas d'image")
+            if o["mode"] != "convert" and not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
+                raise JobFailed("la source n'a pas d'image")
             if o["mode"] == "burn":
                 enc = clean_transcode(p["enc"])
                 container, ext, mime = enc["container"], CONTAINERS[enc["container"]][1], CONTAINERS[enc["container"]][2]
@@ -2029,11 +2037,68 @@ class MediaRunner:
             self._ff_attempts(job_id, attempts, duration, 9, 93, dst, info)
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
+            if o["mode"] == "convert" and ext in dops.SUB_WRITTEN:
+                with open(dst, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                try:
+                    data = sf.from_srt(text, ext, start=o.get("tc_start") or "", fps=int(o.get("stl_fps") or 25),
+                                       display=o.get("stl_display") or "teletext", language=o.get("language") or "fra",
+                                       title=os.path.splitext(p.get("filename") or "")[0])
+                except ValueError as exc:
+                    raise JobFailed(str(exc)) from None
+                with open(dst, "wb") as f:
+                    f.write(data)
             size = os.path.getsize(dst)
             with open(dst, "rb") as f:
                 self._put(job_id, p["output_key"], f, mime, keep=dst)
         return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
                          "name": p.get("filename") or f"output.{ext}", "label": "sous-titres"}}
+
+    @staticmethod
+    def _readable_subtitles(path: str, ext: str, start: str) -> str:
+        """EBU-STL et SCC réécrits en SRT (temps depuis le début du programme) ; les autres sont lus tels quels par FFmpeg."""
+        from mam.workflows import subtitle_formats as sf
+        with open(path, "rb") as f:
+            try:
+                cues = sf.to_cues(f.read(16 * 1024 * 1024), ext, start)
+            except ValueError as exc:
+                raise JobFailed(str(exc)) from None
+        if cues is None:
+            return path
+        out = os.path.join(os.path.dirname(path), "subs_lus.srt")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(sf.write_srt(cues))
+        return out
+
+    def _embedded_subtitles(self, job_id, src: str, info: dict, work: str, page: str) -> str:
+        """Sous-titres contenus dans la vidéo, extraits en SRT."""
+        from mam.workflows import delivery_ops as dops
+        from mam.workflows import subtitle_formats as sf
+        out = os.path.join(work, "subs_video.srt")
+        found = dops.embedded_subtitles_args(info, src, out, page)
+        if found is None:
+            raise JobFailed("la vidéo ne contient pas de sous-titres lisibles (Teletext d'un MPEG-TS, CEA-608, piste texte)")
+        args, raw_clock = found
+        spoken = next((str((s.get("tags") or {}).get("language") or "") for s in info.get("streams") or []
+                       if s.get("codec_name") == "dvb_teletext"), "")
+        if "-txt_page" in args and "," in spoken and not page:
+            raise JobFailed(f"plusieurs sous-titres Teletext dans cette vidéo ({spoken.replace(',', ', ')}) : indiquez la page")
+        self._step(job_id, "extraction des sous-titres", 7)
+        self._ff(job_id, args, self._seconds(info), 7, 9)
+        with open(out, encoding="utf-8", errors="replace") as f:
+            cues = sf.parse_srt(f.read())
+        for c, after in zip(cues, [*cues[1:], None]):      # Teletext : dernière page jamais effacée, durée sans fin
+            if c.end - c.start > 60:
+                c.end = min(c.start + 8, after.start if after and after.start > c.start else c.start + 8)
+        if raw_clock:                                      # filtre « movie » : heures du fichier, subclip non appliqué
+            clip = getattr(_CURRENT, "clip", None)
+            begin = float((info.get("format") or {}).get("start_time") or 0) + (clip[0] if clip else 0)
+            length = clip[1] - clip[0] if clip else float("inf")
+            cues = [sf.Cue(max(0.0, c.start - begin), min(length, c.end - begin), c.lines) for c in cues
+                    if c.end > begin and c.start - begin < length]
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(sf.write_srt(cues))
+        return out
 
     # Analyses regroupées (mam.workflows.grouping) -------------------------------------------------------------------
     def _analyses(self, job_id, kind: str, p: dict) -> dict | None:
@@ -2132,6 +2197,39 @@ class MediaRunner:
                     return {"scenes": dops.parse_scenes(f.read())}
             except FileNotFoundError:
                 return {"scenes": []}
+
+    def _compare(self, job_id, p: dict) -> dict:
+        """Fichier comparé à une référence : structure, puis image (SSIM, PSNR) ou égalité exacte des flux décodés."""
+        from mam.workflows import compare_ops as cmp
+        o = p["options"]
+        with self.workspace() as work:
+            ref = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")       # « source » : coupée au subclip
+            other = os.path.join(work, f"compare.{p.get('other_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], ref, 0, 5)
+            self._fetch(job_id, p["other_key"], other, 5, 10)
+            infos = [self._probe(x) for x in (ref, other)]
+            a, b = (cmp.describe(i) for i in infos)
+            if not infos[0].get("streams") or not infos[1].get("streams"):
+                raise JobFailed("un des deux fichiers est illisible : aucune piste trouvée")
+            measured = hashes = None
+            if o["mode"] == "visual" and a["video"] and b["video"] and abs(a["fps"] - b["fps"]) < 0.02:
+                self._step(job_id, "comparaison des images", 12)
+                self._ff(job_id, cmp.visual_args(ref, other, work, a, self.threads), a["duration"] or None, 12, 98)
+                text = []
+                for name in ("ssim.txt", "psnr.txt"):
+                    with open(os.path.join(work, name), encoding="utf-8", errors="replace") as f:
+                        text.append(f.read())
+                measured = cmp.measures(*text, a["fps"])
+            elif o["mode"] == "exact":
+                found = []
+                for i, (path, info) in enumerate(((ref, a), (other, b))):
+                    self._step(job_id, "empreinte de l'image et du son décodés", 12 + 43 * i)
+                    dst = os.path.join(work, f"empreinte{i}.txt")
+                    self._ff(job_id, cmp.hash_args(path, dst, info, self.threads), info["duration"] or None, 12 + 43 * i, 55 + 43 * i)
+                    with open(dst, encoding="utf-8") as f:
+                        found.append(f.read())
+                hashes = tuple(found)
+            return {"report": cmp.evaluate(a, b, o, measured, hashes), "measures": measured or {}}
 
     def _conform(self, job_id, p: dict) -> dict:
         """Conformité de livraison : MediaConch (lecture de la structure par MediaInfo, aucun décodage)."""

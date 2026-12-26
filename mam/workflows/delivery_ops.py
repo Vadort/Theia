@@ -115,16 +115,22 @@ def loudness_args(src: str, dst: str, info: dict, plan: dict, ext: str, muxer: s
 
 SUB_MODES = {"burn": "Incruster dans l'image (réencodé)", "embed": "Intégrer comme piste (sans réencoder l'image)",
              "convert": "Convertir le fichier de sous-titres"}
-SUB_SOURCES = {"last": "Le dernier sous-titre produit (Transcription…)", "asset": "Un média sous-titre de Theia (ID court)"}
-SUB_FORMATS = {"srt": "SRT", "vtt": "WebVTT", "ttml": "TTML (EBU-TT / IMSC)", "ass": "ASS"}
+SUB_SOURCES = {"last": "Le dernier sous-titre produit (Transcription…)", "asset": "Un média sous-titre de Theia (ID court)",
+               "video": "Ceux contenus dans la vidéo (Teletext, CEA-608, piste)"}
+SUB_FORMATS = {"srt": "SRT", "vtt": "WebVTT", "ttml": "TTML (EBU-TT / IMSC)", "ass": "ASS",
+               "stl": "EBU-STL (diffusion, Teletext)", "scc": "SCC (CEA-608)"}
 SUB_EMBED_CONTAINERS = {"same": "Même conteneur que la source (MP4, MOV ou MKV)", "mp4": "MP4", "mov": "QuickTime (MOV)",
                         "mkv": "Matroska (MKV)"}
 SUB_POSITIONS = {"bottom": "En bas", "top": "En haut"}
-SUB_EXTS = {"srt", "vtt", "ass", "ssa"}                     # lisibles par FFmpeg (TTML : en sortie seulement)
+SUB_EXTS = {"srt", "vtt", "ass", "ssa", "stl", "scc"}       # STL et SCC : mam.workflows.subtitle_formats (TTML : en sortie seulement)
 SUB_LANGUAGES = {"fra": "Français", "eng": "Anglais", "deu": "Allemand", "spa": "Espagnol", "ita": "Italien",
                  "por": "Portugais", "nld": "Néerlandais", "ara": "Arabe", "zho": "Chinois", "jpn": "Japonais", "und": "Non précisée"}
 _SUB_OUT = {"srt": ("srt", "srt", "application/x-subrip"), "vtt": ("webvtt", "webvtt", "text/vtt"),
-            "ttml": ("ttml", "ttml", "application/ttml+xml"), "ass": ("ass", "ass", "text/x-ssa")}
+            "ttml": ("ttml", "ttml", "application/ttml+xml"), "ass": ("ass", "ass", "text/x-ssa"),
+            # Passage par SRT, puis écriture par Theia (mam.workflows.subtitle_formats)
+            "stl": ("srt", "srt", "application/x-ebu-stl"), "scc": ("srt", "srt", "text/x-scc")}
+SUB_WRITTEN = ("stl", "scc")
+SUB_TEXT_CODECS = ("subrip", "mov_text", "webvtt", "ass", "ssa", "text", "ttml")
 _EMBED_MUX = {"mp4": ("mp4", "video/mp4", "mov_text"), "mov": ("mov", "video/quicktime", "mov_text"),
               "mkv": ("matroska", "video/x-matroska", "srt")}
 
@@ -134,6 +140,24 @@ def has_cues(raw: bytes) -> bool:
     TTML : <p>). Une transcription sans parole donne un fichier vide, que FFmpeg refuse d'ouvrir."""
     text = raw.decode("utf-8", "replace")
     return "-->" in text or "Dialogue:" in text or "<p" in text
+
+
+def embedded_subtitles_args(info: dict, src: str, dst: str, page: str = "") -> tuple[list[str], bool] | None:
+    """(arguments FFmpeg, horodatage du fichier à retirer) pour extraire en SRT les sous-titres d'une vidéo : Teletext
+    (MPEG-TS), piste texte, puis CEA-608 (dans l'image ou en piste). None : la vidéo n'en contient pas."""
+    streams = info.get("streams") or []
+    subs = [s for s in streams if s.get("codec_type") == "subtitle"]
+    out = ["-c:s", "srt", "-f", "srt", dst]
+    for n, s in enumerate(subs):
+        if s.get("codec_name") == "dvb_teletext":
+            return ["-fix_sub_duration", "-txt_format", "text", "-txt_page", page or "subtitle", "-i", src, "-map", f"0:s:{n}", *out], False
+    for n, s in enumerate(subs):
+        if s.get("codec_name") in (*SUB_TEXT_CODECS, "eia_608"):
+            return ["-i", src, "-map", f"0:s:{n}", *out], False
+    # CEA-608 dans l'image : ffprobe ne le signale pas toujours ; seul le décodage le dit.
+    if any(s.get("codec_type") == "video" and s.get("codec_name") in ("h264", "hevc", "mpeg2video") for s in streams):
+        return ["-f", "lavfi", "-i", f"movie={src}[out0+subcc]", "-map", "0:s:0", *out], True
+    return None
 
 
 def subtitle_output(o: dict, source_ext: str | None, profile_container: str | None = None) -> tuple[str, str]:

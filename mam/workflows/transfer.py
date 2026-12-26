@@ -19,6 +19,7 @@ import posixpath
 import socket
 import ssl
 import uuid
+from datetime import datetime, timezone
 from typing import Callable
 
 from sqlalchemy.orm import Session
@@ -174,6 +175,9 @@ class Remote:
         """Octets [start, start + length[ écrits dans `writer` (restauration partielle)."""
         raise NotImplementedError
     def delete(self, path: str) -> None: raise NotImplementedError
+    def listing(self, path: str, recursive: bool, limit: int) -> dict[str, tuple[int, float]]:
+        """{chemin distant complet : (taille, date)} des fichiers du dossier ; fichiers et dossiers cachés ignorés."""
+        raise NotImplementedError
     def check(self) -> str: raise NotImplementedError
 
 
@@ -295,6 +299,31 @@ class SftpRemote(Remote):
             for data in fh.readv([(at, min(CHUNK, start + length - at)) for at in range(start, start + length, CHUNK)]):
                 writer.write(data)
 
+    def listing(self, path: str, recursive: bool, limit: int) -> dict[str, tuple[int, float]]:
+        import stat
+        out: dict[str, tuple[int, float]] = {}
+        stack = [path or "."]
+        while stack and len(out) < limit:
+            current = stack.pop()
+            try:
+                entries = self.sftp.listdir_attr(current)
+            except FileNotFoundError:
+                if current == (path or "."):
+                    raise TransferError(f"dossier « {path} » introuvable sur « {self.t.get('name')} »") from None
+                continue
+            except OSError as exc:
+                raise ConnectionError(f"SFTP « {self.t.get('name')} » : {exc}") from None
+            for e in entries:
+                full = posixpath.join(current, e.filename) if current != "." else e.filename
+                if e.filename.startswith((".", "#", "@")) or e.st_mode is None:
+                    continue
+                if stat.S_ISDIR(e.st_mode):
+                    if recursive:
+                        stack.append(full)
+                elif stat.S_ISREG(e.st_mode) and len(out) < limit:       # liens symboliques ignorés
+                    out[full] = (int(e.st_size or 0), float(e.st_mtime or 0))
+        return out
+
     def delete(self, path: str) -> None:
         try:
             self.sftp.remove(path)
@@ -349,6 +378,7 @@ class FtpRemote(Remote):
                 self.ftp.prot_p()
             self.ftp.set_pasv(t.get("passive", True) is not False)
             self.ftp.voidcmd("TYPE I")
+            self.home = self.ftp.pwd()
         except ftplib.error_perm as exc:
             raise TransferError(f"FTP {t['host']} : {exc}") from None
         except (OSError, EOFError, ftplib.Error) as exc:
@@ -433,6 +463,61 @@ class FtpRemote(Remote):
             self.ftp.voidresp()
         except ftplib.Error:
             pass
+
+    mlsd = True
+
+    def _entries(self, directory: str) -> list[tuple[str, dict]]:
+        """Contenu d'un dossier : MLSD, sinon (vsftpd…) noms seuls, puis taille et date de chacun ; sans taille : dossier."""
+        if self.mlsd:
+            try:
+                return list(self.ftp.mlsd(directory, ["type", "size", "modify"]))
+            except ftplib.error_perm as exc:
+                if not str(exc).startswith("50"):
+                    raise
+                self.mlsd = False
+        self.ftp.cwd(directory or ".")                       # dossier absent : erreur, et non une liste vide
+        try:
+            names = [posixpath.basename(n.rstrip("/")) for n in self.ftp.nlst()]
+        except ftplib.error_perm:                            # dossier vide (550 sur certains serveurs)
+            names = []
+        self.ftp.voidcmd("TYPE I")
+        out = []
+        for name in names:
+            if not name or name.startswith("."):
+                continue
+            try:
+                size = self.ftp.size(name)
+                when = self.ftp.sendcmd(f"MDTM {name}").split()[-1]
+                out.append((name, {"type": "file", "size": size, "modify": when}))
+            except ftplib.error_perm:
+                out.append((name, {"type": "dir"}))
+        self.ftp.cwd(self.home)
+        return out
+
+    def listing(self, path: str, recursive: bool, limit: int) -> dict[str, tuple[int, float]]:
+        out: dict[str, tuple[int, float]] = {}
+        stack = [path]
+        while stack and len(out) < limit:
+            current = stack.pop()
+            try:
+                entries = self._entries(current)
+            except ftplib.error_perm as exc:
+                if current == path:
+                    raise TransferError(f"dossier « {path} » illisible sur « {self.t.get('name')} » : {exc}") from None
+                continue
+            except (OSError, EOFError, ftplib.Error) as exc:
+                raise ConnectionError(f"FTP « {self.t.get('name')} » : {exc}") from None
+            for name, facts in entries:
+                if name.startswith((".", "#", "@")) or "/" in name:
+                    continue
+                full = posixpath.join(current, name) if current else name
+                kind = (facts.get("type") or "").lower()
+                if kind == "dir" and recursive:
+                    stack.append(full)
+                elif kind == "file" and len(out) < limit:
+                    when = (facts.get("modify") or "19700101000000")[:14]
+                    out[full] = (int(facts.get("size") or 0), datetime.strptime(when, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc).timestamp())
+        return out
 
     def delete(self, path: str) -> None:
         try:
@@ -533,6 +618,28 @@ class S3Remote(Remote):
         if code in ("404", "NoSuchKey"):
             return TransferError(f"« {path} » introuvable sur « {self.t.get('name')} »")
         return self._error(exc)
+
+    def listing(self, path: str, recursive: bool, limit: int) -> dict[str, tuple[int, float]]:
+        from botocore.exceptions import BotoCoreError, ClientError
+        prefix = path.strip("/") + "/" if path.strip("/") else ""
+        out: dict[str, tuple[int, float]] = {}
+        try:
+            for page in self.client.get_paginator("list_objects_v2").paginate(
+                    Bucket=self.bucket, Prefix=prefix, **({} if recursive else {"Delimiter": "/"})):
+                for o in page.get("Contents") or []:
+                    parts = o["Key"][len(prefix):].split("/")
+                    if not parts[-1] or any(x.startswith((".", "#", "@")) for x in parts):       # « dossier » vide, fichier caché
+                        continue
+                    if o.get("StorageClass") in COLD_CLASSES:          # à restaurer d'abord : jamais demandé d'office (payant)
+                        continue
+                    out[o["Key"]] = (int(o["Size"]), o["LastModified"].timestamp())
+                    if len(out) >= limit:
+                        return out
+        except ClientError as exc:
+            raise self._error(exc) from None
+        except BotoCoreError as exc:
+            raise ConnectionError(f"S3 « {self.t.get('name')} » : {exc}") from None
+        return out
 
     def delete(self, path: str) -> None:
         from botocore.exceptions import ClientError

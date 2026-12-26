@@ -107,7 +107,7 @@ Une brique reliée après un traitement prend d'elle-même **le dernier fichier 
 | Brique | Démarre… |
 |---|---|
 | **Média prêt** | quand un média d'un dossier est indexé. Une fois par version du fichier |
-| [**Watch folder**](#watch-folder) | quand un fichier arrive dans un dossier d'un stockage SMB/NFS |
+| [**Watch folder**](#watch-folder) | quand un fichier arrive dans un dossier d'un stockage SMB/NFS, ou d'un serveur SFTP, FTP ou S3 |
 | [**Recherche enregistrée**](#déclencher-par-une-recherche-enregistrée) | pour chaque média qui correspond à une recherche |
 | **Planifié** | toutes les N minutes, heures ou jours (de 10 min à 30 jours, à l'heure UTC), sans média ou sur chaque média prêt d'un dossier (500 au plus) |
 | [**Webhook**](#déclencher-par-un-webhook) | quand un autre logiciel appelle son adresse |
@@ -156,7 +156,7 @@ Pour changer d'adresse : **Modifier**, cocher **Nouvelle adresse à l'enregistre
 
 #### Watch folder
 
-Surveille un sous-dossier d'un stockage SMB ou NFS, importe chaque fichier, puis lance le workflow sur le nouveau média.
+Surveille un sous-dossier d'un stockage SMB ou NFS, ou d'un serveur SFTP, FTP ou S3 réglé dans **Paramètres → Destinations**, importe chaque fichier, puis lance le workflow sur le nouveau média.
 
 | Réglage | À savoir |
 |---|---|
@@ -167,6 +167,8 @@ Surveille un sous-dossier d'un stockage SMB ou NFS, importe chaque fichier, puis
 
 - Le dossier surveillé est retiré de l'indexation du stockage : un fichier n'est jamais pris deux fois. La racine du stockage et le dossier des
   sauvegardes de la base sont refusés.
+- Serveur distant : le fichier est téléchargé sur le worker, sa taille vérifiée, puis importé. Serveur coupé : rien n'est perdu, la surveillance
+  reprend. Les originaux archivés par Theia sur ce serveur et les objets S3 en stockage froid sont ignorés.
 - Un fichier n'est repris que s'il change. Un import en échec est retenté 3 fois.
 - Variables : `{var.watch.path}`, `{var.watch.name}`, `{var.watch.size}`, `{var.watch.storage}`.
 
@@ -288,10 +290,16 @@ Pour passer la VO (canaux 3 et 4) devant la VF : `3+4` sur la première ligne, `
 | **Incrustation** | logo choisi dans **Paramètres → Logos** (PNG ou JPEG), texte avec variables, timecode |
 | **Slate et mire** | mire (30 s) et son 1 000 Hz, carton (10 s), noir (2 s) ; seuls ou collés devant le média |
 | **Transcription** | parole en texte, SRT et WebVTT ; **carte NVIDIA obligatoire** |
-| **Sous-titres** | incruster, intégrer comme piste, ou convertir (SRT, WebVTT, TTML, ASS) |
+| **Sous-titres** | incruster, intégrer comme piste, ou convertir (SRT, WebVTT, TTML, ASS, **EBU-STL**, **SCC**) ; lit aussi les sous-titres contenus dans la vidéo |
 
 **Transcription** : modèle *base*, ou *small*, plus précis et plus lent. Le texte minuté est gardé sur la fiche et cherchable dans Médias, si la brique lit
 l'original ou le proxy. Les longs médias sont traités par tranches.
+
+**EBU-STL et SCC.** Lus et écrits, accents compris (alphabet latin seulement). *Timecode de la première image* : à remplir quand le programme ne commence pas
+à zéro (ex. `10:00:00:00`). SCC : sous-titres CEA-608 à 29,97 images/s, affichage en bloc.
+
+**Sous-titres contenus dans la vidéo.** Teletext d'un MPEG-TS (indiquer la page s'il y a plusieurs langues : 888, 777…), CEA-608 d'une vidéo H.264, H.265 ou
+MPEG-2, ou piste texte. Les sous-titres DVB en image ne sont pas convertis : passer par l'OCR.
 
 #### Fichiers à côté de l'original
 
@@ -309,6 +317,7 @@ côté de l'original** : `film.mxf` → `film.srt`.
 |---|---|
 | **Contrôle qualité** | pistes, durée, codec, taille, cadence, sonie, niveaux EBU R 103, noirs, images figées, silences ; sorties **conforme** / **non conforme** |
 | [**Conformité de livraison**](#conformité-de-livraison--profil-et-règles-personnalisées) | compare le fichier à un profil ou à vos règles (MediaConch) |
+| [**Comparer deux fichiers**](#comparer-deux-fichiers) | mesure l'écart entre le fichier produit et l'original, ou un autre média ; sorties **fidèle** / **différent** |
 | **Analyse** | propriétés techniques et sonie, en variables |
 | **Silences, noirs et figés** | défauts plus longs que la durée tolérée (2 s) |
 | **PSE (flashs)** | **indicatif** : ni Harding, ni ITU-R BT.1702 ; image réduite par moyenne, puis image entière si le résultat est proche du seuil |
@@ -317,6 +326,16 @@ côté de l'original** : `film.mxf` → `film.srt`.
 | **Rapport** | PDF ou HTML de tout le job, joint au média |
 
 Le détail de chaque contrôle se télécharge dans le job (**Rapport (.txt)**).
+
+#### Comparer deux fichiers
+
+| Comparaison | Ce qui est mesuré |
+|---|---|
+| Ressemblance de l'image | SSIM et PSNR de chaque image, et position de la plus différente |
+| Strictement identiques | empreinte de l'image et du son **décodés** : prouve qu'un changement de conteneur n'a rien modifié |
+| Structure seulement | durée, cadence, taille et canaux son, sans décoder |
+
+SSIM : 1 = identique ; au-dessus de 0,98 la différence ne se voit pas, sous 0,95 elle se remarque. Deux cadences différentes ne sont pas comparables image par image.
 
 #### Conformité de livraison : profil et règles personnalisées
 
