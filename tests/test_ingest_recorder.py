@@ -153,7 +153,7 @@ def test_stream_recorded_then_published_as_asset(env):
     rec, Session, storage, queue, ids, procs, _, _ = env
     assert worker(rec, Session, ids["source"]).listen_once() == 0
     [r] = recordings(Session)
-    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received == 3 * len(CHUNK)
+    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received == 4 * len(CHUNK)   # premier bloc compris
     assert r.duration_seconds > 0 and r.folder_id == ids["folder"]
     # la commande transmise : options SRT séparées de l'URL, copie sans réencodage vers le robinet (tube), sans
     # limite de durée (les limites s'appliquent à chaque enregistrement)
@@ -168,9 +168,9 @@ def test_stream_recorded_then_published_as_asset(env):
     with Session() as s:
         asset = s.get(Asset, r.asset_id)
         assert asset.custom_metadata == [{"key": "Origine", "value": "REC"}]
-        assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 3 * len(CHUNK)
+        assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 4 * len(CHUNK)
         assert asset.title.startswith("Plateau A — ") and asset.filename.startswith("plateau-a-") and asset.filename.endswith(".ts")
-    assert storage.objects[f"originals/{r.asset_id}"][0] == CHUNK * 3
+    assert storage.objects[f"originals/{r.asset_id}"][0] == CHUNK * 4
     assert str(r.asset_id) in queue.r.lindex("mam:q:index", 0)                          # indexation demandée
     assert not os.listdir(get_settings().ingest_work_root)                             # fichier local supprimé
     with Session() as s:
@@ -324,10 +324,11 @@ def test_stop_during_reception_keeps_what_was_received(env):
         if recordings(Session) and recordings(Session)[0].bytes_received:
             break
         time.sleep(0.02)
+    time.sleep(0.5)                                              # les derniers blocs du flux arrivent
     w.stop("stopped")
     t.join(5)
     [r] = recordings(Session)
-    assert r.status == "finalizing" and r.end_reason == "stopped" and r.bytes_received == 3 * len(CHUNK)
+    assert r.status == "finalizing" and r.end_reason == "stopped" and r.bytes_received == 4 * len(CHUNK)
 
 
 def test_recover_after_restart(env):
@@ -414,7 +415,7 @@ def test_real_srt_stream_recorded_and_wrong_passphrase_refused(env):
             ["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x240:rate=25",
              "-f", "lavfi", "-i", f"sine=duration={seconds}", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
              "-c:a", "aac", "-f", "mpegts", "-passphrase", passphrase, "-pbkeylen", "16",
-             f"srt://127.0.0.1:{port}?mode=caller"], capture_output=True, timeout=30)
+             f"srt://127.0.0.1:{port}?mode=caller&linger=5"], capture_output=True, timeout=30)
     time.sleep(1)
     send("mauvaise-phrase-xx", 1)                           # refusée : rien n'est enregistré
     time.sleep(0.5)
@@ -426,7 +427,10 @@ def test_real_srt_stream_recorded_and_wrong_passphrase_refused(env):
     assert not t.is_alive()
     [r] = recordings(Session)
     assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received > 10_000
-    assert 2.0 <= r.duration_seconds <= 4.0
+    assert r.duration_seconds >= 2.0
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", r.local_path],
+                           capture_output=True, text=True)
+    assert 2.8 <= float(probe.stdout.split()[0]) <= 3.3      # rien de perdu : les 3 s envoyées sont dans le fichier
     assert rec.finalize_pending() == 1
     [r] = recordings(Session)
     data = storage.objects[f"originals/{r.asset_id}"][0]
@@ -537,6 +541,7 @@ def test_gate_starts_on_pat_and_ends_on_packet_boundary(tmp_path):
     gate = RecordingGate(clock=lambda: clock["t"])
     stream = CHUNK * 4
     gate.feed(stream[:300])                                     # connexion : flux déjà en cours, bloc non aligné
+    gate.release()                                              # REC non armé à la connexion
     gate.start(str(tmp_path / "a.ts"))
     gate.feed(stream[300:1000])                                 # PAT suivant à 940 : début de l'enregistrement
     clock["t"] = 1.5
@@ -547,11 +552,46 @@ def test_gate_starts_on_pat_and_ends_on_packet_boundary(tmp_path):
     assert duration == 1.5
 
 
+def test_gate_keeps_what_arrives_before_an_armed_recording_starts(tmp_path):
+    """REC déjà armé : rien ne manque entre la connexion et le début, ni entre deux fichiers (limite de durée)."""
+    clock = {"t": 0.0}
+    gate = RecordingGate(clock=lambda: clock["t"])
+    stream = CHUNK * 6
+    gate.feed(stream[:1000])
+    clock["t"] = 0.5
+    gate.start(str(tmp_path / "a.ts"))
+    gate.feed(stream[1000:len(CHUNK) * 3 + 70])                  # coupé au milieu d'un paquet
+    clock["t"] = 1.0
+    size, duration = gate.stop()
+    assert (size, duration) == (len(CHUNK) * 3, 0.5)             # de la connexion au dernier octet reçu, sans l'attente qui suit
+    gate.feed(stream[len(CHUNK) * 3 + 70:len(CHUNK) * 4])
+    gate.start(str(tmp_path / "b.ts"))
+    gate.feed(stream[len(CHUNK) * 4:])
+    gate.stop()
+    assert (tmp_path / "a.ts").read_bytes() + (tmp_path / "b.ts").read_bytes() == stream
+
+
+def test_gate_memory_is_bounded(monkeypatch, tmp_path):
+    from mam.ingest import gate as g
+    monkeypatch.setattr(g, "HOLD_BYTES", 4 * len(CHUNK))
+    clock = {"t": 0.0}
+    gate = RecordingGate(clock=lambda: clock["t"])
+    for _ in range(50):
+        gate.feed(CHUNK)
+    assert gate._hold is None
+    late = RecordingGate(clock=lambda: clock["t"])
+    late.feed(CHUNK)
+    clock["t"] = g.HOLD_SECONDS + 1
+    late.feed(CHUNK)
+    assert late._hold is None
+
+
 def test_gate_without_pat_starts_on_packet_boundary(tmp_path):
     clock = {"t": 0.0}
     gate = RecordingGate(clock=lambda: clock["t"])
     null = bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\x00" * 184
     gate.feed(null[:50])
+    gate.release()
     gate.start(str(tmp_path / "b.ts"))
     gate.feed(null[50:] + null)                                 # pas de PAT : on attend…
     assert gate.stats() == (0, None)
@@ -595,7 +635,7 @@ def test_real_srt_stream_rec_then_stop_keeps_sender_connected(env):
     assert r.end_reason == "rec_stopped" and 1.0 <= r.duration_seconds <= 3.5 and r.bytes_received > 10_000
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", r.local_path],
                            capture_output=True, text=True)
-    assert probe.stdout.strip() == "h264"
+    assert set(probe.stdout.split()) == {"h264"}             # FFmpeg 7 liste aussi les flux de chaque programme
 
 
 def _h264():

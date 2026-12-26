@@ -162,6 +162,14 @@ def test_ui_files_cached_by_version(ctx):
     r = client.get(f"/ui/{app_js}")
     assert r.status_code == 200 and "immutable" in r.headers["cache-control"] and "content-security-policy" in r.headers
     assert r.content == client.get("/ui/js/app.js").content
+    # Compressé une fois, gardé en mémoire : même contenu et mêmes en-têtes qu'un envoi non compressé.
+    url = app_js.replace("v/", "/ui/v/")
+    packed, plain = client.get(url, headers={"Accept-Encoding": "gzip"}), client.get(url, headers={"Accept-Encoding": "identity"})
+    assert packed.headers["content-encoding"] == "gzip" and "content-encoding" not in plain.headers
+    assert packed.content == plain.content and packed.headers["content-type"] == plain.headers["content-type"]
+    assert packed.headers["cache-control"] == plain.headers["cache-control"] and "content-security-policy" in packed.headers
+    assert "Accept-Encoding" in packed.headers["vary"]
+    assert client.head(url, headers={"Accept-Encoding": "gzip"}).content == b""
     old = client.get("/ui/v/0123456789abcdef/js/app.js")
     assert old.status_code == 200 and old.headers["cache-control"] == "no-cache"
     missing = client.get(app_js.replace("v/", "/ui/v/").replace("app.js", "absent.js"))

@@ -432,7 +432,7 @@ def test_real_proxy_is_browser_playable_from_pro_sources(env, tmp_path, source, 
     storage = FakeStorage(source=src.read_bytes())
     t = Transcoder(Session, storage, queue, Profile(threads=1, proxy_max_height=720), timeout=60, probe=run_ffprobe)
     run_one(t, queue, "proxy", asset_id)
-    [d] = derivatives(Session)
+    [d] = [x for x in derivatives(Session) if x.kind is DerivativeKind.PROXY]     # la forme d'onde est relevée en même temps
     assert d.status is DerivativeStatus.READY, d.error
     out = tmp_path / "proxy.mp4"
     out.write_bytes(storage.objects[derivative_key(uuid.UUID(asset_id), DerivativeKind.PROXY)][0])

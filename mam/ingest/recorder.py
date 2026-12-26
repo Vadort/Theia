@@ -423,15 +423,18 @@ class SourceWorker(threading.Thread):
                 planned_end = current["key"][0] == "s" and not rec.skipped_now(self.source_id, current["key"])
                 finish("schedule_end" if planned_end else "rec_stopped")
                 if want is None:
+                    gate.release()
                     rec.set_state(self.source_id, "connected", None)
                     continue
             if current is None:
                 if want is None:
+                    gate.release()
                     continue
                 if rec.free_bytes() < s.ingest_min_free_bytes:
                     if not disk_blocked:
                         disk_blocked = True
                         rec.set_state(self.source_id, "connected", f"REC impossible : espace disque insuffisant ({rec.free_bytes() // 1024 ** 2} Mo libres)")
+                    gate.release()
                     continue
                 full = rec.objects_full() if target[0] is None else None   # versé au stockage objet (MinIO)
                 if full:
@@ -441,6 +444,7 @@ class SourceWorker(threading.Thread):
                         log.warning("ingest : enregistrement non commencé, espace des médias plein", extra={
                             "event": "ingest_object_storage_full", "source_id": str(self.source_id),
                             "action": "supprimer des médias ou augmenter MINIO_MAX_SIZE"})
+                    gate.release()
                     continue
                 disk_blocked = False
                 begin(want)
