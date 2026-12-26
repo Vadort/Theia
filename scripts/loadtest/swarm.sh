@@ -17,6 +17,8 @@
 #   Un serveur SFTP jetable (conteneur sur ce manager, port 2222) reçoit les paquets livrés et sert de watch folder distant ;
 #   sa destination « LOADTEST SFTP » est retirée de Paramètres à la fin. --wf-teletext FICHIER.ts[,PAGE] : extraction du Teletext.
 #   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
+# - --features N : « tour des fonctions » toutes les N secondes (features.py) : droits, groupes, jetons, versions, archivage,
+#   validation, déclencheurs, script, OCR… chaque résultat est vérifié.
 # - --folders N : N dossiers de test (LOADTEST et ses rubriques), médias répartis et décrits (métadonnées),
 #   recherches par métadonnées.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
@@ -36,7 +38,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --long-media) LONG=$2; shift ;; --media-mix) MIX=$2; shift ;; --upload-span) UPSPAN=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --features) FEATURES=$2; shift ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -151,7 +153,7 @@ cleanup() {
   python3 - "$OUT/verify.json" <<'EOF' | tee -a "$OUT/run.log"
 import json, sys
 v = json.load(open(sys.argv[1]))
-problems = [k for k in ("folder", "folders_left", "users", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
+problems = [k for k in ("folder", "folders_left", "users", "groups", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
 if not v.get("preexisting_assets_same"):
     problems.append("preexisting_assets_same")
 print("vérification : " + ("aucun reste du test ; médias et fichiers préexistants intacts" if not problems else f"PROBLÈMES : {problems}"))
@@ -226,6 +228,7 @@ SCEN+=(--long-media "${LONG:-0}" --upload-span "${UPSPAN:-0}")
 [ -n "${MIX:-}" ] && SCEN+=(--media-mix "$MIX")
 [ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur
 [ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}" ${WF_MASTERS:+--wf-masters})
+[ "${FEATURES:-0}" -gt 0 ] && SCEN+=(--features "$FEATURES")
 SFTP_PW=""
 if [ -n "${WF_MASTERS:-}" ]; then
   SFTP_PW=$(python3 -c "import secrets; print(secrets.token_hex(16))")

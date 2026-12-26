@@ -67,6 +67,7 @@ P.add_argument("--wf-masters", action="store_true", help="fichiers maîtres, Ass
 P.add_argument("--wf-cases", default="", help="--wf-masters : seulement les cas dont le nom correspond à cette expression, un seul tour")
 P.add_argument("--wf-sftp", default="", help="HÔTE:PORT d'un serveur SFTP de test (posé par swarm.sh) : livraison des paquets et watch folder distant")
 P.add_argument("--wf-teletext", default="", help="FICHIER[,PAGE] : MPEG-TS avec sous-titres Teletext, pour leur extraction")
+P.add_argument("--features", type=int, default=0, help="tour des fonctions (features.py) : un tour toutes les N secondes, 0 : aucun")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -1038,6 +1039,8 @@ def sftp_done(c, watch):
             if c.request("DELETE", f"/workflows/{watch}")[0] in (204, 404):
                 break
             time.sleep(5)
+    global SFTP_TARGET
+    SFTP_TARGET = ""
     if TARGET_SET:
         st, cur = c.json("GET", "/settings/delivery-targets")
         keep = [{k: v for k, v in t.items() if k not in ("secret_set", "used_by")} for t in cur["items"] if t["id"] != "loadtest"]
@@ -1277,6 +1280,31 @@ def workflow_load():
     log(f"workflows : {len(workflow_rows)} job(s) lancés, workflows de test supprimés")
 
 
+feature_rows: list = []
+
+
+def features_load():
+    """--features N : tour des fonctions (features.py) toutes les N secondes, tant qu'il reste de quoi en finir un."""
+    from features import Tour
+    shorts = [f for f in media_files if media_seconds(f) <= 30] or media_files
+    tour = Tour({"client": Client, "admin_pw": ADMIN_PW, "op_pw": OP_PW, "folder": FOLDER, "created": CREATED, "save": save_created, "multipart": multipart,
+                 "work": WORK, "stop": lambda: halted() or stopped(), "log": log, "source": lambda: sources[0]["id"] if sources else None,
+                 "target": lambda: SFTP_TARGET, "clip": lambda n=0: shorts[n % len(shorts)]})
+    tour.rows = feature_rows
+    begin = time.monotonic()
+    while not halted() and not stopped() and (tour.turn == 0 or time.monotonic() < END - 1800):
+        t = time.monotonic()
+        try:
+            tour.once()
+        except Exception as exc:                            # noqa: BLE001 — un tour perdu ne doit pas arrêter le test
+            feature_rows.append({"check": "tour", "turn": tour.turn, "status": "échec", "detail": f"{type(exc).__name__} : {exc}"[:400]})
+        log(f"tour des fonctions {tour.turn} : {sum(r['status'] == 'ok' for r in feature_rows if r['turn'] == tour.turn)} contrôle(s) réussi(s), "
+            f"{[r['check'] for r in feature_rows if r['turn'] == tour.turn and r['status'] == 'échec']} en échec, {time.monotonic() - t:.0f} s")
+        while time.monotonic() < min(t + A.features, END) and not halted() and not stopped():
+            time.sleep(2)
+    log(f"tour des fonctions : {tour.turn} tour(s) en {time.monotonic() - begin:.0f} s")
+
+
 log(f"départ : profil {A.profile}, durée prévue {PLAN.duration} s, réflexion {THINK[0]}–{THINK[1]} s")
 bg = [threading.Thread(target=uploader), threading.Thread(target=media_tracker), threading.Thread(target=sampler),
       threading.Thread(target=watchdog), threading.Thread(target=breaker, daemon=True)]
@@ -1286,6 +1314,8 @@ if A.workflows:
     bg.append(threading.Thread(target=workflow_load))
     if A.wf_masters:
         bg.append(threading.Thread(target=master_load))
+if A.features:
+    bg.append(threading.Thread(target=features_load))
 if A.ingests:
     start_ingests()
     bg.append(threading.Thread(target=ingest_monitor))
@@ -1307,7 +1337,7 @@ with open(os.path.join(A.out, "actions.csv"), "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["t", "vu", "action", "status", "ms", "bytes", "phase", "error"])
     w.writerows(actions)
-for name, rows in (("media.csv", media_rows), ("ingest.csv", ingest_rows), ("workflows.csv", workflow_rows)):
+for name, rows in (("media.csv", media_rows), ("ingest.csv", ingest_rows), ("workflows.csv", workflow_rows), ("features.csv", feature_rows)):
     keys = sorted({k for r in rows for k in r})
     with open(os.path.join(A.out, name), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys)
@@ -1377,6 +1407,8 @@ if A.workflows:
                             "failures": dict(sorted(fails.items(), key=lambda kv: -kv[1])[:15])}
     log(f"workflows : {summary['workflows']['launched']} lancés, {by_status}, durée p50 "
         f"{summary['workflows']['duration_s']['p50']} s, p95 {summary['workflows']['duration_s']['p95']} s")
+if A.features:
+    summary["features"] = feature_rows
 if A.wf_masters:
     summary["masters"] = master_rows
 with open(os.path.join(A.out, "summary.json"), "w") as f:

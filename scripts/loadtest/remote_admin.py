@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, update
 
 from mam.auth import Principal, hash_password
 from mam.db import get_session
-from mam.models import (ActivityEvent, ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
+from mam.models import (ActivityEvent, ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, IngestRecording,
                         IngestSource, User, UserSession, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep)
 from mam.storage import get_storage
 
@@ -168,6 +168,16 @@ with get_session() as db:
         report["media_jobs"] += db.execute(delete(WorkflowMediaJob).where(
             WorkflowMediaJob.created_at >= since, WorkflowMediaJob.run_id.is_(None), WorkflowMediaJob.asset_id.is_(None),
             WorkflowMediaJob.cleaned.is_(True), WorkflowMediaJob.status.in_(("done", "failed", "cancelled")))).rowcount
+        # Archivages lancés depuis la fiche par le test : jobs des workflows intégrés, qui ne portent pas le nom « LOADTEST ».
+        mine = select(WorkflowRun.id).where(WorkflowRun.started_by.in_(accounts), WorkflowRun.created_at >= since)
+        db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(mine)))
+        report["runs"] = db.execute(delete(WorkflowRun).where(WorkflowRun.started_by.in_(accounts), WorkflowRun.created_at >= since)).rowcount
+        # Groupes du tour des fonctions
+        for g in db.scalars(select(Group).where(Group.name.like("LOADTEST%"), Group.created_at >= since)):
+            db.execute(delete(GroupFolderGrant).where(GroupFolderGrant.group_id == g.id))
+            db.execute(delete(GroupMember).where(GroupMember.group_id == g.id))
+            db.delete(g)
+        db.commit()
         # Heures du test retirées des statistiques d'activité (mam.activity_stats les y recopie toutes les 10 min).
         if folder is not None:
             report["activity"] = db.execute(delete(ActivityEvent).where(ActivityEvent.folder_id == folder.id)).rowcount
@@ -203,6 +213,7 @@ with get_session() as db:
             folder=db.scalar(select(Folder).where(Folder.name == "LOADTEST")) is not None,
             folders_left=[i for i in created.get("folders", []) if db.get(Folder, uuid.UUID(i)) is not None],
             users=[u.username for u in db.scalars(select(User).where(User.username.like("loadtest-%")))],
+            groups=[g.name for g in db.scalars(select(Group).where(Group.name.like("LOADTEST%")))],
             workflows_left=[w.name for w in db.scalars(select(Workflow).where(Workflow.name.like("LOADTEST%")))],
             sources=[s.name for s in db.scalars(select(IngestSource).where(IngestSource.name.like("LOADTEST%")))],
             recordings=db.query(IngestRecording).filter(IngestRecording.source_name.like("LOADTEST%")).count(),
