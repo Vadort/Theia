@@ -542,30 +542,35 @@ progress { width: 100%; height: .5rem; accent-color: var(--primary); }
 .shortcuts-table td:first-child { white-space: nowrap; }
 
 /* --- Connexion, configuration initiale, mot de passe imposé (pages hors session) ------------------- */
-/* Décor à gauche (js/auth-sky.js : planète vue du dessus, Theia qui en fait le tour), formulaire à droite ; empilés sur petit
-   écran. Toujours sombre (variables du thème sombre sur .auth). Sans WebGL, .auth-planet et .auth-moon donnent un décor fixe. */
+/* Décor à gauche (gravures img/*.png : planète inventée, Theia qui en fait le tour en 60 s, étoiles), formulaire à droite ;
+   empilés sur petit écran. Toujours noir (variables du thème sombre sur .auth). Animation en CSS seulement. */
 body.logged-out .app-main { max-width: none; padding: 0; }
 body.logged-out .visually-hidden { top: 0; }      /* sinon la page défile d'un pixel */
-.auth { position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; display: flex; justify-content: flex-end; background: #0b0f16; color: var(--text); }
-.auth-sky { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.auth { --bg: #0e0e0e; --surface: #171716; --surface-2: #1c1c1a; --surface-3: #282826; --text: #f5f3ee; --muted: #b3b0a8; --faint: #918e86;
+  --primary: #f5f3ee; --primary-strong: #f5f3ee; --primary-text: #111; --field: #171716; --field-hover: #20201e; --field-line: #a9a69e; --field-border: #a9a69e; --info: #f5f3ee; --info-bg: #20201e;
+  --serif: Georgia, "Noto Serif", "Times New Roman", serif;
+  position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; display: flex; justify-content: flex-end; background: var(--bg); color: var(--text); }
+.auth-sky { --r: min(38vh, 25vw); --x: 29.5%; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: url("../img/etoiles.png") 0 0 / 1700px; }
 body.logged-out .auth-sky { position: fixed; }
-.auth-sky canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.auth-sky.is-live > span { display: none; }
-.auth-planet { --d: min(52vh, 31vw); position: absolute; left: 29.75%; top: 50%; width: var(--d); height: var(--d); border-radius: 50%; transform: translate(-50%, -50%);
-  background: radial-gradient(circle at 68% 38%, #29596f 0%, #1b3d58 42%, #0c1c2c 78%); box-shadow: 0 0 0 2px #6ba8db, 0 0 70px rgb(41 102 158 / 35%); }
-.auth-planet::before { content: ""; position: absolute; inset: -30%; border-radius: 50%; border: 1px solid rgb(107 133 163 / 40%); }
-.auth-moon { --d: min(52vh, 31vw); position: absolute; left: calc(29.75% + var(--d) * .566); top: calc(50% - var(--d) * .566); width: calc(var(--d) * .15); height: calc(var(--d) * .15);
-  border-radius: 50%; transform: translate(-50%, -50%); background: #2a2f38; box-shadow: inset -6px 0 0 #ff8a3d, 0 0 0 2px #c9d1dc, 0 0 0 9px #0b0f16; }
-.auth-brand { display: flex; align-items: center; gap: .8rem; margin-bottom: 1.9rem; }
-.auth-name { font-size: 2.2rem; line-height: 1.1; font-weight: 650; letter-spacing: .2em; text-transform: uppercase; }
+.auth-sky span { position: absolute; left: var(--x); top: 50%; translate: -50% -50%; background: center / 100% no-repeat; }
+.auth-orbit { width: calc(var(--r) * 2.15); aspect-ratio: 1; background-image: url("../img/orbite.png") !important; }
+/* Disque noir sous chaque dessin : les étoiles ne se voient pas à travers. */
+.auth-planet { width: calc(var(--r) * 1.3); aspect-ratio: 1; background-image: url("../img/planete.png"), radial-gradient(closest-side, var(--bg) 93%, transparent 94%) !important; }
+.auth-turn { rotate: -38deg; width: 0; height: 0; animation: auth-turn 60s linear infinite; }
+.auth-sky .auth-moon { left: var(--r); top: 0; rotate: 38deg; width: calc(var(--r) * .27); aspect-ratio: 1; animation: auth-upright 60s linear infinite;
+  background-image: url("../img/theia.png"), radial-gradient(closest-side, var(--bg) 99%, transparent) !important; }
+@keyframes auth-turn { from { rotate: -38deg; } to { rotate: -398deg; } }
+@keyframes auth-upright { from { rotate: 38deg; } to { rotate: 398deg; } }      /* Theia reste droite : lumière toujours du même côté */
+.auth-name { display: block; margin-bottom: .9rem; font: 400 3.6rem/1 var(--serif); }
 .auth-panel { width: 41%; display: flex; align-items: center; justify-content: center; padding: clamp(1.5rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem); }
-.auth-card { width: 100%; max-width: 24rem; }
-.auth-card h1 { font-size: 1.5rem; margin-bottom: .3rem; }
-.auth-lead { margin: 0 0 1.4rem; color: var(--muted); }
+.auth-card { width: 100%; max-width: 24rem; background: var(--bg); box-shadow: 0 0 1.5rem 1.2rem var(--bg); }      /* aucune étoile derrière le texte */
+.auth-card h1 { font: italic 400 1.4rem/1.3 var(--serif); margin-bottom: 1.1rem; }
+.auth-lead { margin: -.6rem 0 1.4rem; color: var(--muted); }
 .auth-card form { display: grid; gap: .2rem; }
-.auth-card input { min-height: 2.6rem; padding: .4rem .75rem; }
-.auth-card .btn-primary { min-height: 2.6rem; margin-top: .6rem; font-size: .95rem; background: #ff8a3d; border-color: #ff8a3d; color: #1b0f06; }
-.auth-card .btn-primary:hover:not(:disabled) { background: #ff9d5c; border-color: #ff9d5c; }
+.auth-card input:not([type="checkbox"]) { min-height: 2.9rem; padding: .4rem .8rem; border-radius: 0; }
+.auth-card .btn-primary { min-height: 3rem; margin-top: .6rem; font-size: 1rem; }
+.auth-card .btn { border-radius: 0; box-shadow: none; }
+.auth-card .btn-primary:hover:not(:disabled) { background: #fff; border-color: #fff; }
 .auth-card .help { margin-top: 1.25rem; }
 .auth-card .field .help { margin-top: 0; }
 .auth-sso { min-height: 2.6rem; margin-top: .8rem; }
@@ -580,13 +585,9 @@ body.logged-out .auth-sky { position: fixed; }
 body:not(.logged-out) .auth { min-height: 34rem; border-radius: var(--radius-lg); }
 @media (max-width: 860px) {
   .auth, body:not(.logged-out) .auth { display: block; min-height: 100vh; padding-top: 34vh; }
-  .auth-sky, body.logged-out .auth-sky { position: absolute; bottom: auto; height: 34vh; }
-  .auth-planet, .auth-moon { --d: 17vh; }
-  .auth-planet { left: 50%; }
-  .auth-moon { left: calc(50% + var(--d) * .566); }
+  .auth-sky, body.logged-out .auth-sky { position: absolute; bottom: auto; height: 34vh; --r: 13vh; --x: 50%; }
   .auth-panel { width: auto; align-items: flex-start; padding: 1rem 1.25rem 2.5rem; }
-  .auth-brand { justify-content: center; margin-bottom: 1.4rem; }
-  .auth-name { font-size: 1.8rem; }
+  .auth-name { font-size: 2.6rem; }
 }
 
 /* --- Menu contextuel --------------------------------------------------------------------------- */

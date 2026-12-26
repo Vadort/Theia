@@ -37,7 +37,7 @@ export async function render({ api, params, main, navigate, state }) {
   codeField.hidden = true;
   const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Se connecter');
   const msg = h('div', { 'aria-live': 'polite' });
-  const form = h('form', { novalidate: true, 'aria-labelledby': 'page-title' }, field({ label: 'Identifiant', input: email, help: 'Votre identifiant de connexion (ou l’adresse e-mail de votre compte).' }),
+  const form = h('form', { novalidate: true, 'aria-labelledby': 'page-title' }, field({ label: 'Identifiant', input: email }),
     field({ label: 'Mot de passe', input: password }), codeField, msg, submit);
 
   const intro = [];
@@ -82,7 +82,7 @@ export async function render({ api, params, main, navigate, state }) {
     }
   });
 
-  replace(main, authLayout({ heading: 'Connexion', lead: `Accédez à ${PRODUCT_NAME} avec votre compte.`, content: [
+  replace(main, authLayout({ heading: 'Connexion', content: [
     ...intro, form,
     methods.oidc ? h('a', { class: 'btn btn-block auth-sso', href: `/auth/oidc/login?next=${encodeURIComponent(next)}` }, h('span', { translate: 'no' }, methods.oidc)) : null,
     h('p', { class: 'help' }, `Pas de compte ? Demandez-en un à un administrateur de ${PRODUCT_NAME}.`)] }));

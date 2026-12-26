@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // Tests unitaires des modules sans DOM de l'interface : node --test tests/ui/
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -881,18 +882,18 @@ test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et cla
   }
 });
 
-test('identité Theia : nom, logo et place de la planète sur l’écran de connexion', async () => {
+test('identité Theia : nom, logo et décor de l’écran de connexion', async () => {
   const { PRODUCT_NAME } = await import('../../mam/ui/static/js/auth-layout.js');
   const { LOGO_SHAPES } = await import('../../mam/ui/static/js/icons.js');
   assert.equal(PRODUCT_NAME, 'Theia');
-  const { planetPlace } = await import('../../mam/ui/static/js/auth-sky.js');
-  for (const [w, hgt] of [[1440, 810], [2560, 1080], [1024, 768], [900, 1200]]) {
-    const [x, y, radius] = planetPlace(w, hgt, false); const half = w / hgt / 2;
-    // Orbite et Theia entières à l'écran, sans toucher le formulaire (41 % de la largeur, à droite).
-    assert.ok(x - radius * 1.75 > -half && x + radius * 1.75 < half - 0.41 * 2 * half + 0.01, `${w}x${hgt}`);
-    assert.ok(y === 0 && radius * 1.75 < 0.5);
+  const css = readFileSync(new URL('../../mam/ui/static/css/app.css', import.meta.url), 'utf8');
+  for (const img of ['planete', 'theia', 'orbite', 'etoiles']) {
+    assert.ok(css.includes(`url("../img/${img}.png")`), img);
+    assert.ok(readFileSync(new URL(`../../mam/ui/static/img/${img}.png`, import.meta.url)).length < 400_000, img);
   }
-  assert.deepEqual(planetPlace(390, 287, true), [0, 0, 0.262]);
+  // Orbite et Theia entières à l'écran, sans toucher le formulaire (41 % de la largeur, à droite) : rayon 25vw au plus, centre à 29,5 %.
+  assert.match(css, /--r: min\(38vh, 25vw\); --x: 29\.5%/);
+  assert.ok(29.5 + 25 * (1 + .27 / 2) < 59 && 29.5 - 25 * (1 + .27 / 2) > 0);
   // planète Theia, croissant éclairé, Lune plus petite que la planète
   assert.ok(LOGO_SHAPES.crescent.startsWith('M') && LOGO_SHAPES.planet.r > LOGO_SHAPES.moon.r);
 });

@@ -360,9 +360,8 @@ leur première visite.
 `MAM_*`, métriques). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible. Les couleurs sont des
 jetons CSS dans `css/app.css` : bleu pour les actions, orange réservé à l'identité (logo, page de connexion).
 
-**Page de connexion.** Le décor animé est dessiné par `js/auth-sky.js` (WebGL, 30 images par seconde au plus, arrêté dès que
-l'on quitte la page). Il reste fixe si le poste demande de réduire les animations ou s'il est trop lent, et un décor en CSS le
-remplace si WebGL n'est pas disponible.
+**Page de connexion.** Quatre gravures PNG à fond transparent dans `img/` (planète, Theia, orbite, étoiles ; 320 Ko en tout), animées en CSS
+seulement : Theia fait un tour en 60 secondes. Le décor reste fixe si le poste demande de réduire les animations.
 
 **Ajouter un texte.** Les vues s'écrivent en français. `js/i18n.js` traduit la page affichée avec le catalogue
 `js/locales/en.js` ; un texte absent reste en français.

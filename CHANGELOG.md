@@ -24,6 +24,7 @@ Première version publique, en préparation (0.1.0).
 - Ingest SRT, RTMP et RTMPS : REC déjà armé, l'enregistrement commence à la première image reçue (jusqu'à 1 s manquait), sans trou
   entre deux fichiers quand la durée maximale est atteinte ; durée affichée sans l'attente après la dernière image
 - Interface : fichiers compressés une seule fois et gardés en mémoire (ouverture simultanée de 40 pages 3 fois plus rapide)
+- Page de connexion : planète gravée en noir et blanc, étoiles, Theia en orbite ; sans WebGL
 - Sous-titres EBU-STL et SCC (lus et écrits), extraction du Teletext et du CEA-608 contenus dans une vidéo
 - Brique « Comparer deux fichiers » : SSIM et PSNR de chaque image, ou égalité stricte de l'image et du son décodés
 - Watch folder sur un serveur SFTP, FTP ou S3

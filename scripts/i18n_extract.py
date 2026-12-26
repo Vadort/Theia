@@ -122,7 +122,6 @@ FR_SINGLE = {'raccourcis', 'administrateur', 'conforme', 'lire', 'modifier', 'su
 def is_text(s):
     s2 = s.strip()
     if len(s2) < 2 or not re.search(r"[A-Za-zÀ-ÿ]", s2): return False
-    if 'gl_FragColor' in s2 or 'gl_Position' in s2: return False           # programmes WebGL (js/auth-sky.js)
     if re.fullmatch(r"[MmLlHhVvCcSsQqTtAaZz0-9 .,\-]+", s2): return False   # tracés SVG
     if ACCENT.search(s2): return True
     if re.match(r"^(https?:|/|\.|#|\[|data-|aria-|mam[._:]|application/|image/|video/|audio/|text/)", s2): return False
