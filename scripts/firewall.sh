@@ -2,13 +2,15 @@
 # Ouverture du pare-feu (ufw) d'un nœud du Swarm Theia. Procédure : docs/deployment.md, « Pare-feu avec ufw ».
 #
 #   scripts/firewall.sh                    demande l'IP du manager et des workers, puis le sous-réseau des utilisateurs
-#   scripts/firewall.sh --manager IP --worker IP [--worker IP…] [--lan CIDR] [--node IP] [--https] [--dry-run] [--yes]
+#   scripts/firewall.sh --manager IP --worker IP [--worker IP…] [--lan CIDR] [--newsroom IP]
+#                       [--node IP] [--https] [--dry-run] [--yes]
 #
 # À lancer sur CHAQUE nœud. Le rôle du nœud (manager, premier worker, worker) est déduit de ses adresses IP
 # (ou de --node). Les ports du Swarm (2377/tcp, 7946/tcp+udp, 4789/udp) ne sont ouverts qu'aux autres nœuds ;
 # SSH (22/tcp) sur les workers depuis le manager seulement ; interface (MAM_HTTP_PORT, 8000) et Grafana
-# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) et MOS
-# (10540-10541/tcp, conduites de la rédaction) sur le premier worker.
+# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) sur le premier worker.
+# --newsroom IP (répétable) : MOS (10540-10541/tcp, conduites) sur le premier worker, ouvert à ce seul logiciel de rédaction.
+# Sans adresse, MOS reste fermé.
 # --https (production, Traefik ; automatique si scripts/install.sh --https a été choisi) : 80/tcp et 443/tcp sur le
 # manager seulement, à la place de l'interface et de Grafana (plus 3000 et 8443/tcp si accès par IP : MAM_HOST_IPS).
 # N'active jamais ufw et ne retire aucune règle. Retour arrière : sudo ufw status numbered ; sudo ufw delete N.
@@ -20,7 +22,7 @@ grep -qs '^MAM_INSTALL_DEPLOY=prod$' "${MAM_CLUSTER_SETTINGS:-$(dirname "$0")/..
 # Accès par adresse IP en production (MAM_HOST_IPS) : Grafana sur https://IP:3000 par Traefik.
 HTTPS_IP=0
 grep -qsE '^MAM_HOST_IPS=.+' "${MAM_PRODUCTION_ENV:-$(dirname "$0")/../deploy/swarm/production.env}" && HTTPS_IP=1
-WORKERS=()
+WORKERS=() NEWSROOM=() ASKED=0
 HTTP_PORT=${MAM_HTTP_PORT:-8000}
 GRAFANA_PORT=${GRAFANA_PORT:-3000}
 
@@ -41,12 +43,13 @@ while [ $# -gt 0 ]; do
     --manager) MANAGER=${2:-}; shift 2 ;;
     --worker) WORKERS+=("${2:-}"); shift 2 ;;
     --lan) LAN=${2:-}; shift 2 ;;
+    --newsroom) NEWSROOM+=("${2:-}"); shift 2 ;;
     --node) NODE=${2:-}; shift 2 ;;
     --https) HTTPS=1; shift ;;
     --no-https) HTTPS=0; shift ;;
     --dry-run) DRY=1; shift ;;
     --yes|-y) YES=1; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "option inconnue : $1 (voir --help)" ;;
   esac
 done
@@ -55,7 +58,7 @@ valid_port "$HTTP_PORT" || die "MAM_HTTP_PORT invalide : $HTTP_PORT"
 valid_port "$GRAFANA_PORT" || die "GRAFANA_PORT invalide : $GRAFANA_PORT"
 
 ask() {  # ask VARIABLE "question" [défaut]
-  local reply
+  local reply; ASKED=1
   read -r -p "$2${3:+ [$3]} : " reply || die "$2 : aucune réponse (entrée fermée) ; utiliser les options, voir --help"
   printf -v "$1" '%s' "${reply:-${3:-}}"
 }
@@ -97,6 +100,18 @@ if [ "$NODE" = "$MANAGER" ]; then ROLE="manager"
 elif [ "$NODE" = "${WORKERS[0]}" ]; then ROLE="premier worker (FFmpeg + ingest SRT)"
 else ROLE="worker (FFmpeg)"; fi
 
+# Rédaction (MOS, sans chiffrement) : seulement ses adresses. Demandée si le script pose déjà des questions, sur le nœud concerné.
+if [ "$NODE" = "${WORKERS[0]}" ] && [ ${#NEWSROOM[@]} -eq 0 ] && [ $ASKED -eq 1 ]; then
+  echo "Logiciel de rédaction (conduites MOS) : son adresse IP, une par ligne ; ligne vide s'il n'y en a pas, ou pour terminer."
+  while :; do
+    ask n "Serveur de rédaction $(( ${#NEWSROOM[@]} + 1 ))"
+    [ -n "$n" ] || break
+    valid_ip "$n" || { echo "Adresse IP invalide : $n" >&2; continue; }
+    NEWSROOM+=("$n")
+  done
+fi
+for n in "${NEWSROOM[@]}"; do valid_ip "$n" || die "adresse du serveur de rédaction invalide : $n"; done
+
 # --- Règles -----------------------------------------------------------------------------------------------------------
 RULES=()  # "source port proto commentaire"
 for peer in "${ALL[@]}"; do
@@ -111,7 +126,10 @@ if [ $HTTPS -eq 1 ]; then
 else
   RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
 fi
-[ "$NODE" = "${WORKERS[0]}" ] && RULES+=("$LAN 9000:9003 udp srt-ingest" "$LAN 10540:10541 tcp mos-redaction")
+if [ "$NODE" = "${WORKERS[0]}" ]; then
+  RULES+=("$LAN 9000:9003 udp srt-ingest")
+  for n in "${NEWSROOM[@]}"; do RULES+=("$n 10540:10541 tcp mos-redaction"); done
+fi
 
 echo
 echo "Nœud : $NODE — $ROLE"
@@ -121,6 +139,8 @@ for r in "${RULES[@]}"; do
   read -r src port proto comment <<<"$r"
   printf '  %-18s → port %-9s %s  (%s)\n' "$src" "$port" "$proto" "$comment"
 done
+[ "$NODE" != "${WORKERS[0]}" ] || [ ${#NEWSROOM[@]} -gt 0 ] || echo "Conduites MOS : aucun serveur de rédaction indiqué, 10540 et 10541 non ouverts (--newsroom IP)."
+[ "$NODE" != "${WORKERS[0]}" ] || [ ${#NEWSROOM[@]} -eq 0 ] || echo "Règle MOS plus large d'une version précédente : la retirer à la main (sudo ufw status numbered)."
 echo "Retour arrière : sudo ufw status numbered, puis sudo ufw delete <NUMÉRO>."
 echo
 

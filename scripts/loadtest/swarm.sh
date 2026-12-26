@@ -129,7 +129,7 @@ cleanup() {
   log "nettoyage (code $code) : arrêt des générateurs et des relevés, suppression des données de test"
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   docker ps -q --filter label=mamload-gen=1 | xargs -r docker rm -f >/dev/null
-  [ -n "$WORKER" ] && W 'docker ps -q --filter label=mamload-gen=1 | xargs -r docker rm -f >/dev/null; rm -rf /tmp/mamload-gen-media; true' 2>/dev/null
+  [ -n "$WORKER" ] && W 'docker ps -q --filter label=mamload-gen=1 | xargs -r docker rm -f >/dev/null; rm -rf /var/tmp/mamload-gen-media; true' 2>/dev/null
   [ -n "$WORKER" ] && W 'pkill -u "$(id -u)" -f "[m]amload-sampler"; true' 2>/dev/null
   for _ in $(seq 1 24); do
     n=$(psql_q "select count(*) from ingest_recordings where source_name like 'LOADTEST%' and status in ('receiving', 'finalizing')" 2>/dev/null | tr -d ' ')
@@ -201,17 +201,17 @@ PIDS+=($!)
 # --- 4. Scénario ------------------------------------------------------------------------------------------------
 # Médias de test générés sur le worker (jamais d'encodage sur le manager), mêmes paramètres que loadtest.make_media.
 if [ -n "$WORKER" ] && [ "$MEDIA" -gt 0 ]; then
-  LOOPS=$(( (${MEDIA_SECONDS:-30} + 29) / 30 - 1 )); RATE=$([ "$LOOPS" -gt 0 ] && echo 1200k || echo 1800k)   # long : 30 s répétées sans réencodage
-  log "génération des $MEDIA médias de test sur le worker $WORKER (3 à la fois)"
-  W "rm -rf /tmp/mamload-gen-media && mkdir -m 777 /tmp/mamload-gen-media && seq 1 $MEDIA | xargs -P 3 -I{} sh -c '
-    n=\$(printf %03d {}); base=30; loops=$LOOPS; rate=$RATE; if [ {} -le ${LONG:-0} ]; then loops=59; rate=1200k; elif [ -n \"${MIX:-}\" ]; then set -- $(echo "${MIX:-}" | tr , ' '); shift \$(( ({} - 1) % \$# )); if [ \$1 -lt 30 ]; then base=\$1; loops=0; else loops=\$(( \$1 / 30 - 1 )); fi; fi; docker run --rm --network none --label mamload-gen=1 -v /tmp/mamload-gen-media:/m --entrypoint ffmpeg $GEN_IMAGE \
-      -nostdin -v error -y -f lavfi -i testsrc2=size=1280x720:rate=25:duration=\$base -f lavfi -i sine=frequency=\$((300 + 20 * {})):duration=\$base \
-      -c:v libx264 -preset veryfast -b:v \$rate -pix_fmt yuv420p -c:a aac -b:a 96k -shortest /m/loadtest-\$n.mp4
-    [ \$loops -eq 0 ] || docker run --rm --network none --label mamload-gen=1 -v /tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c \
+  LOOPS=$(( (${MEDIA_SECONDS:-30} + 29) / 30 - 1 )); RATE=$([ "$LOOPS" -gt 0 ] && echo 3000k || echo 4000k)   # long : 30 s répétées sans réencodage
+  log "génération des $MEDIA médias de test sur le worker $WORKER (2 à la fois)"
+  W "rm -rf /var/tmp/mamload-gen-media && mkdir -m 777 /var/tmp/mamload-gen-media && seq 1 $MEDIA | xargs -P 2 -I{} sh -c '
+    n=\$(printf %03d {}); base=30; loops=$LOOPS; rate=$RATE; if [ {} -le ${LONG:-0} ]; then loops=59; rate=3000k; elif [ -n \"${MIX:-}\" ]; then set -- $(echo "${MIX:-}" | tr , ' '); shift \$(( ({} - 1) % \$# )); if [ \$1 -lt 30 ]; then base=\$1; loops=0; else loops=\$(( \$1 / 30 - 1 )); fi; fi; docker run --rm --network none --label mamload-gen=1 -v /var/tmp/mamload-gen-media:/m --entrypoint ffmpeg $GEN_IMAGE \
+      -nostdin -v error -y -f lavfi -i testsrc2=size=1920x1080:rate=25:duration=\$base -f lavfi -i sine=frequency=\$((300 + 20 * {})):duration=\$base \
+      -c:v libx264 -threads 2 -preset veryfast -b:v \$rate -pix_fmt yuv420p -c:a aac -b:a 192k -ar 48000 -ac 2 -shortest /m/loadtest-\$n.mp4
+    [ \$loops -eq 0 ] || docker run --rm --network none --label mamload-gen=1 -v /var/tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c \
       \"ffmpeg -nostdin -v error -y -stream_loop \$loops -i /m/loadtest-\$n.mp4 -c copy /m/long-\$n.mp4 && mv /m/long-\$n.mp4 /m/loadtest-\$n.mp4\"'" \
     || die "génération des médias de test sur le worker impossible"
-  scp -q -o BatchMode=yes "$WORKER:/tmp/mamload-gen-media/loadtest-*.mp4" "$WORK/media/" || die "copie des médias de test impossible"
-  W "docker run --rm -v /tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c 'rm -f /m/*'; rm -rf /tmp/mamload-gen-media" || true
+  scp -q -o BatchMode=yes "$WORKER:/var/tmp/mamload-gen-media/loadtest-*.mp4" "$WORK/media/" || die "copie des médias de test impossible"
+  W "docker run --rm -v /var/tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c 'rm -f /m/*'; rm -rf /var/tmp/mamload-gen-media" || true
   log "$(ls "$WORK/media" | wc -l) médias de test copiés ($(du -sm "$WORK/media" | cut -f1) Mo)"
 fi
 T_START=$(date +%s)

@@ -76,9 +76,26 @@ def test_second_worker_has_no_srt(env):
     assert not any("9000:9003" in x for x in allowed(r.stdout))
 
 
+def test_newsroom_ports_open_to_the_newsroom_only(env):
+    base = ("--manager", M, "--worker", W1, "--worker", W2, "--lan", "192.168.1.0/24", "--dry-run")
+    news = ("--newsroom", "192.168.1.50", "--newsroom", "192.168.1.51")
+    mos = {rule(f"192.168.1.{n}", "10540:10541", "tcp", "mos-redaction") for n in (50, 51)}
+    assert {x for x in allowed(run(env, *base, *news, "--node", W1).stdout) if "10540" in x} == mos
+    for node in (M, W2):
+        assert "10540:10541" not in run(env, *base, *news, "--node", node).stdout
+    r = run(env, *base, "--node", W1)                                          # sans adresse : fermé, et dit
+    assert "10540:10541" not in r.stdout and "10540 et 10541 non ouverts" in r.stdout
+    r = run(env, *base, "--newsroom", "192.168.1", "--node", W1)
+    assert r.returncode != 0 and "rédaction invalide" in r.stderr
+    # Questions : une adresse fausse est redemandée.
+    r = run(env, "--node", W1, "--dry-run", stdin=f"{M}\n{W1}\n\n\n1.2.3\n192.168.1.50\n\n")
+    assert r.returncode == 0, r.stderr
+    assert rule("192.168.1.50", "10540:10541", "tcp", "mos-redaction") in allowed(r.stdout) and "Adresse IP invalide : 1.2.3" in r.stderr
+
+
 def test_interactive_prompts_and_default_subnet(env):
-    # manager, worker 1, fin de liste, sous-réseau par défaut (déduit du manager)
-    r = run(env, "--node", W1, "--dry-run", stdin=f"{M}\n{W1}\n\n\n")
+    # manager, worker 1, fin de liste, sous-réseau par défaut (déduit du manager), pas de rédaction
+    r = run(env, "--node", W1, "--dry-run", stdin=f"{M}\n{W1}\n\n\n\n")
     assert r.returncode == 0, r.stderr
     rules = allowed(r.stdout)
     assert rule(M, 22, "tcp", "ssh-depuis-manager") in rules

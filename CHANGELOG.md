@@ -16,6 +16,7 @@ Première version publique, en préparation (0.1.0).
 - Profils d'encodage et brique « Transcoder » : VBR, CBR, débit maximal, GOP et images B
 - Restauration d'un extrait : seuls les octets utiles reviennent de l'archive, sans réencodage (brique et bouton)
 - Stockage « Médias déjà archivés » : reprise d'une archive existante, sans déplacer les originaux
+- Pare-feu (`scripts/firewall.sh`) : ports MOS ouverts au seul serveur de rédaction (`--newsroom`), fermés s'il n'y en a pas
 - Stockage SMB : un fichier déposé autrement que par SMB sur un NAS récent (Samba 4.22) n'est plus invisible
 - Boutons « Archiver » et « Restaurer » sur la fiche d'un média ; sur un subclip archivé, seul son passage est restauré
 - Conduites de la rédaction par MOS : page « Conduites », vidéos prêtes ou manquantes, statuts renvoyés à la rédaction ; rédaction

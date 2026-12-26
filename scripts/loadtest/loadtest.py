@@ -364,9 +364,9 @@ def make_media(i: int) -> str:
     path = os.path.join(WORK, "media", f"loadtest-{i:03d}.mp4")
     if os.path.isfile(path) and os.path.getsize(path) > 0:      # générés d'avance (swarm.sh : sur le worker)
         return path
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=25:duration=30",
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=30",
                     "-f", "lavfi", "-i", f"sine=frequency={300 + 20 * i}:duration=30", "-c:v", "libx264", "-preset", "veryfast",
-                    "-b:v", "1800k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-shortest", path], check=True)
+                    "-b:v", "4000k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", path], check=True)
     return path
 
 
