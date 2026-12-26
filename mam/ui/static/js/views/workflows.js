@@ -16,6 +16,7 @@ import { mediaToken } from '../store.js';
 import { icon } from '../icons.js';
 import { canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { startPolling } from '../polling.js';
+import { openScriptEditor } from '../script-editor.js';
 import { selection } from '../selection.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
 import { followProduced, ignoredWork } from '../workflow-source.js';
@@ -643,7 +644,12 @@ export async function render({ api, state, params, main, signal }) {
       case 'code': {
         const area = h('textarea', { id, rows: '14', maxlength: '20000', spellcheck: 'false', class: 'wf-code',
           oninput: () => onChange(area.value) }, value ?? param.default ?? '');
-        return area;
+        if (param.key !== 'code' || !options.is_admin) return area;
+        const open = (focusTest) => openScriptEditor({ api, params: { ...allParams, code: area.value }, workflowId: editing?.wf?.id, focusTest,
+          onCode: (code) => { area.value = code; onChange(code); } });
+        return h('div', { class: 'wf-script-field' }, area, h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn btn-small', onclick: () => open(false) }, icon('expand', { size: 14 }), 'Agrandir'),
+          h('button', { type: 'button', class: 'btn btn-small', onclick: () => open(true) }, icon('play', { size: 14 }), 'Tester')));
       }
       case 'logo': {
         const list = options.logos || [];

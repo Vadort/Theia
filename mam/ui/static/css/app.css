@@ -232,6 +232,7 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; accent-color: var(-
 .field-error { color: var(--err); font-size: .85rem; margin: 0; font-weight: 600; }
 .form-msg { margin: .5rem 0; padding: .5rem .75rem; border-radius: var(--radius); border-left: 3px solid; }
 .form-msg-error { background: var(--err-bg); color: var(--err); }
+.form-msg-info { background: var(--info-bg); color: var(--info); }
 .form-msg-ok { background: var(--ok-bg); color: var(--ok); }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: .5rem .9rem .9rem; margin: 0 0 .9rem; }
 legend { font-weight: 650; padding: 0 .3rem; }
@@ -1512,6 +1513,21 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-qc-fail .wf-qc-mark { color: var(--err); }
 
 /* Script de workflow (brique « Script ») */
+.wf-script-field .actions { margin-top: .4rem; }
+.dialog:has(.script-editor) { width: min(1500px, 96vw); max-width: min(1500px, 96vw); height: 92vh; max-height: 92vh; box-sizing: border-box; }
+.dialog[open]:has(.script-editor) { display: flex; flex-direction: column; }
+.script-editor { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 24rem); gap: 1rem; }
+.script-code { display: flex; min-height: 0; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; }
+.script-code:focus-within { border-color: var(--primary); }
+.script-gutter { flex: none; margin: 0; padding: .6rem .5rem; min-width: 2.6rem; box-sizing: border-box; overflow: hidden; text-align: right; color: var(--faint);
+  background: var(--surface-2); border-radius: 0; font-family: var(--font-mono); font-size: .875rem; line-height: 1.5; user-select: none; }
+.wf-code.script-area { flex: 1; min-width: 0; height: 100%; box-sizing: border-box; padding: .6rem; border: 0; border-radius: 0; outline: none; box-shadow: none; resize: none; font-size: .875rem; line-height: 1.5; }
+.script-side { display: flex; flex-direction: column; min-height: 0; }
+.script-run { display: flex; gap: .5rem; } .script-run input { flex: 1; min-width: 0; }
+.script-result { flex: 1; min-height: 0; overflow: auto; }
+.script-result h3 { margin: .8rem 0 .3rem; font-size: .8rem; color: var(--muted); }
+.script-result pre { margin: 0; padding: .5rem .6rem; background: var(--surface-2); border-radius: var(--radius); font-size: .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .script-editor { grid-template-columns: 1fr; grid-template-rows: 3fr 2fr; } }
 .wf-code { font-family: var(--font-mono); font-size: .8125rem; tab-size: 4; white-space: pre; width: 100%; }
 .api-endpoint { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: .5rem .75rem; margin: 0 0 .75rem; }
 .api-endpoint legend { font-weight: 600; padding: 0 .25rem; }

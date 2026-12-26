@@ -44,6 +44,7 @@ from mam.api.system_routes import router as system_router
 from mam.api.tams_routes import router as tams_router, settings_router as tams_settings_router
 from mam.api.capability_routes import router as capability_router
 from mam.api.send_routes import router as send_router
+from mam.api.script_test_routes import router as script_test_router
 from mam.api.workflow_routes import router as workflow_router
 from mam.api.ui_files import UiFiles
 from mam.api.saved_search_routes import router as saved_search_router
@@ -117,6 +118,7 @@ app.include_router(chunked_router)
 app.include_router(premiere_router)
 app.include_router(capability_router)
 app.include_router(workflow_router)
+app.include_router(script_test_router)
 app.include_router(saved_search_router)
 app.include_router(tams_settings_router)
 app.include_router(tams_router)

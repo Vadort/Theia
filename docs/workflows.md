@@ -543,6 +543,13 @@ result["data"] = {...}                                                # gardé d
 
 `print()` écrit dans le journal de l'étape. Une exception ou un dépassement fait échouer l'étape avec la raison.
 
+Sous le code, deux boutons :
+
+- **Agrandir** : l'éditeur en grand, avec numéros de ligne. Tab décale les lignes choisies, Maj + Tab les ramène.
+- **Tester** : exécute le script sur un média, avant d'enregistrer le workflow. Même conteneur, même accès réseau et même durée qu'en production ; un essai à la
+  fois par personne. Le résultat, le journal et les connexions s'affichent, **aucune métadonnée n'est écrite**. ⚠ Les appels réseau sont réels : un ticket créé pendant un
+  essai existe vraiment. `context["steps"]` reprend le dernier job du workflow (vide s'il n'a jamais tourné) ; « fichier produit » est remplacé par l'original.
+
 **Accès réseau** (option) : les hôtes d'API déclarés, ou Internet. Les adresses internes sont toujours refusées en mode Internet, et chaque connexion est journalisée.
 
 ## Variables, sorties et nouvelles tentatives

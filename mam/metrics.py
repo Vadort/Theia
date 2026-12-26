@@ -66,7 +66,7 @@ GPU = {key: Gauge(f"mam_gpu_{name}", text, ["node", "gpu", "model"], multiproces
     ("temperature", "temperature_celsius", "Température de la carte"),
     ("power", "power_watts", "Puissance consommée (absente si la carte ne la donne pas)"))}
 # Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
-WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
+WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "script_test", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
                         "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "restore_part", "unarchive", "ocr",
                         "tams_send", "tams_import", "compare", "master", "assemble")

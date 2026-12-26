@@ -219,6 +219,42 @@ def test_script_timeout(media_world):
     assert run.status == "failed" and "durée maximale dépassée" in run.error
 
 
+def test_script_can_be_tried_before_saving(media_world):
+    """Éditeur de la brique « Script » : même exécution qu'en production, résultat montré, rien d'écrit."""
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    url = "/workflows/script-tests"
+    assert client.post(url, headers=h["alice"], json={"code": "x = 1"}).status_code == 403
+    admin(Session, ids)
+    a = add_asset(Session, ids["rushes"], title="Rush 12")
+    with Session() as s:
+        asset = s.get(Asset, a)
+        code, before = asset.code, dict(asset.fields or {})
+        base.objects[asset.storage_key] = (b"MEDIA-BYTES", "video/mp4")
+    r = runner()
+    r.script_runner = media.local_script_runner
+
+    def trial(source, **body):
+        started = client.post(url, headers=h["alice"], json={"code": source, **body})
+        assert started.status_code == 201 and started.json()["status"] == "pending", started.text
+        assert r.run_once()
+        return client.get(f"{url}/{started.json()['id']}", headers=h["alice"]).json()
+    out = trial("print('bonjour')\nresult['message'] = context['asset']['title']\nresult['data'] = {'n': len(open(context['file'], 'rb').read())}\n"
+                "result['fields'] = {'inconnu': 'x'}", asset_code=code.lower(), file="last")
+    assert (out["status"], out["ok"], out["message"], out["data"]) == ("done", True, "Rush 12", {"n": 11}), out
+    assert "bonjour" in out["log"] and out["fields"] == {"inconnu": "x"} and "inconnu" in out["fields_error"]
+    with Session() as s:
+        assert dict(s.get(Asset, a).fields or {}) == before
+    out = trial("raise ValueError('valeur attendue absente')")
+    assert out["ok"] is False and "valeur attendue absente" in out["error"]
+    refused = lambda **body: client.post(url, headers=h["alice"], json={"code": "x = 1", **body}).json()["detail"][0]["loc"][-1]   # noqa: E731
+    assert [refused(code="def (:"), refused(asset_code="ZZZZZZ"), refused(file="original"), refused(network="x")] == ["code", "asset_code", "asset_code", "network"]
+    # arrêté avant d'être pris : jamais exécuté ; invisible pour les autres
+    test_id = client.post(url, headers=h["alice"], json={"code": "x = 1"}).json()["id"]
+    assert client.get(f"{url}/{test_id}", headers=h["bob"]).status_code in (403, 404)
+    assert client.delete(f"{url}/{test_id}", headers=h["alice"]).status_code == 204
+    assert not r.run_once() and client.get(f"{url}/{test_id}", headers=h["alice"]).json()["status"] == "cancelled"
+
+
 def test_script_refused_without_isolated_runner(media_world):
     client, Session, h, ids, storage, base, runner, queued, tmp = media_world
     admin(Session, ids)

@@ -106,6 +106,7 @@ export const AUDIT_LABELS = {
   asset_send_forced_pivot: 'Envoi forcé avec le format pivot', send_deleted: 'Envoi retiré de la liste',
   send_report_downloaded: 'Rapport d’envoi téléchargé', subclip_created: 'Sous-clip créé', subclip_updated: 'Sous-clip modifié',
   subclip_deleted: 'Sous-clip supprimé', job_retried: 'Job relancé', job_deleted: 'Job supprimé', job_priority_changed: 'Priorité d’un job modifiée',
+  workflow_script_tested: 'Script de workflow testé',
   workflow_created: 'Workflow créé', workflow_updated: 'Workflow modifié', workflow_deleted: 'Workflow supprimé',
   workflows_reordered: 'Ordre des workflows modifié', workflow_run_started: 'Workflow lancé', workflow_run_retried: 'Job de workflow relancé',
   workflow_run_cancelled: 'Job de workflow annulé', workflow_run_deleted: 'Job de workflow supprimé',

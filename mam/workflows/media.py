@@ -22,7 +22,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 
 from mam.encode_profiles import is_own
 from mam import outage
@@ -983,14 +983,15 @@ class MediaRunner:
             # exécution plus récente passe toujours après.
             query = (select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
                      .where(WorkflowMediaJob.status == "pending", or_(WorkflowMediaJob.retry_at.is_(None), WorkflowMediaJob.retry_at <= utcnow()))
-                     .order_by(func.coalesce(WorkflowRun.priority, 0).desc(), func.coalesce(WorkflowRun.created_at, WorkflowMediaJob.created_at),
+                     .order_by(case((WorkflowMediaJob.kind == "script_test", 9), else_=func.coalesce(WorkflowRun.priority, 0)).desc(),   # essai : quelqu'un attend
+                                func.coalesce(WorkflowRun.created_at, WorkflowMediaJob.created_at),
                                WorkflowMediaJob.created_at).limit(20))
             jobs = list(db.scalars(query.where(WorkflowMediaJob.kind.in_(kinds)) if kinds else query))
             for job in jobs:
                 step = db.get(WorkflowStep, job.step_id) if job.step_id else None
                 # Étape annulée, ou exécution supprimée (workflow supprimé : run_id et step_id remis à NULL) : rien n'attend
                 # plus le résultat, le travail n'est pas exécuté (constaté : des dizaines exécutées pour rien).
-                orphan = job.step_id is None and job.run_id is None and job.kind != "purge_files"
+                orphan = job.step_id is None and job.run_id is None and job.kind not in ("purge_files", "script_test")
                 if orphan or (job.step_id and (step is None or step.status not in ("running", "ready", "on_hold"))):
                     db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id, WorkflowMediaJob.status == "pending")
                                .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
@@ -1093,10 +1094,12 @@ class MediaRunner:
             claimed = (getattr(_CURRENT, "claim", None) or (None,))[0] == job_id
         try:
             with self.session() as db:
-                row = db.execute(select(WorkflowMediaJob.step_id, WorkflowStep.status).outerjoin(
+                row = db.execute(select(WorkflowMediaJob.step_id, WorkflowStep.status, WorkflowMediaJob.kind, WorkflowMediaJob.status).outerjoin(
                     WorkflowStep, WorkflowStep.id == WorkflowMediaJob.step_id).where(WorkflowMediaJob.id == job_id)).first()
         except Exception:                                    # base injoignable un instant : on continue
             return False
+        if row is not None and row[2] == "script_test":      # essai d'un script : sans exécution, arrêté par sa page
+            return row[3] == "cancelled"
         if row is None or row[0] is None:                    # exécution supprimée pendant le traitement
             return claimed
         return row[1] not in ("running", "ready", "on_hold")
@@ -1382,7 +1385,8 @@ class MediaRunner:
             kind, params, attempts = job.kind, dict(job.params or {}), job.attempts
             ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
         handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit, "stat": self._stat,
-                   "purge": self._purge, "purge_files": self._purge_files, "script": self._script, "op": self._op, "analyze": self._analyze,
+                   "purge": self._purge, "purge_files": self._purge_files, "script": self._script, "script_test": self._script,
+                   "op": self._op, "analyze": self._analyze,
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
