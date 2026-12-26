@@ -159,7 +159,7 @@ footer{font-size:8.5pt}
     <text x="105" y="44" text-anchor="middle" font-weight="600" font-size="13">Annuaire AD/LDAP</text><text x="105" y="62" text-anchor="middle" fill="var(--muted)">LDAPS 636 · StartTLS 389</text>
     <text x="355" y="44" text-anchor="middle" font-weight="600" font-size="13">Navigateur · clients API</text><text x="355" y="62" text-anchor="middle" fill="var(--muted)">UI /ui · Swagger /docs · tokens mam_pat_</text>
     <text x="665" y="44" text-anchor="middle" font-weight="600" font-size="13">NAS SMB / NFS</text><text x="665" y="62" text-anchor="middle" fill="var(--muted)">stockages surveillés · playout « ply »</text>
-    <text x="925" y="44" text-anchor="middle" font-weight="600" font-size="13">Émetteurs SRT</text><text x="925" y="62" text-anchor="middle" fill="var(--muted)">caméras, encodeurs</text>
+    <text x="925" y="44" text-anchor="middle" font-weight="600" font-size="13">Émetteurs SRT, RTMP</text><text x="925" y="62" text-anchor="middle" fill="var(--muted)">caméras, encodeurs</text>
     <text x="1100" y="44" text-anchor="middle" font-weight="600" font-size="13">Applications MXL</text><text x="1100" y="62" text-anchor="middle" fill="var(--muted)">même serveur</text>
 
     <!-- services ligne 1 -->
@@ -177,7 +177,7 @@ footer{font-size:8.5pt}
     <text x="690" y="236" text-anchor="middle" fill="var(--muted)">monte les NAS sous</text>
     <text x="690" y="252" text-anchor="middle" fill="var(--muted)">/storages/&lt;id&gt; (1 par hôte)</text>
     <text x="1015" y="198" text-anchor="middle" font-weight="750" font-size="16">ingest</text>
-    <text x="1015" y="218" text-anchor="middle">SRT 9000-9003/udp · MXL /dev/shm</text>
+    <text x="1015" y="218" text-anchor="middle">SRT 9000-9003/udp · RTMP 1935-1938/tcp · MXL</text>
     <text x="1015" y="236" text-anchor="middle" fill="var(--muted)">enregistre, dépose, crée l'asset ;</text>
     <text x="1015" y="252" text-anchor="middle" fill="var(--muted)">piloté par la base (revision, REC)</text>
 
@@ -189,7 +189,7 @@ footer{font-size:8.5pt}
     <line x1="690" y1="170" x2="672" y2="80" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
     <text x="690" y="112">mount</text><text x="690" y="128" fill="var(--muted)">SMB 445 · NFS 2049</text>
     <line x1="925" y1="76" x2="925" y2="166" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
-    <text x="933" y="120">flux SRT</text>
+    <text x="933" y="120">flux SRT, RTMP</text>
     <line x1="1100" y1="76" x2="1100" y2="166" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
     <text x="1108" y="120">grains MXL</text>
     <!-- api -> mounter -->
@@ -619,7 +619,7 @@ footer{font-size:8.5pt}
       </ol>
     </div>
     <div>
-      <h3>Flux SRT ou MXL reçu par l'ingest</h3>
+      <h3>Flux SRT, RTMP ou MXL reçu par l'ingest</h3>
       <ol class="steps">
         <li><div class="who">Réception<small>ingest</small></div><div><p>La source est créée par l'api ; l'ingest voit la nouvelle <code>revision</code> et écoute. Enregistrement <span class="tag">receiving</span>, tâche <code>derive-live</code> : le transcoder produit un proxy HLS lu pendant la réception.</p><p class="api"><code>POST /ingest/sources</code> · <code>POST /ingest/sources/{id}/rec</code> · <code>GET /ingest/recordings/{id}/live/index.m3u8</code></p></div></li>
         <li><div class="who">Finalisation<small>ingest</small></div><div><p>Fin du flux : <span class="tag">finalizing</span>, fichier envoyé vers MinIO ou écrit sur le NAS de destination (identifiant d'asset réservé : une reprise ne crée pas de doublon), asset créé, tâche <code>index</code>, puis <span class="tag">completed</span>. Le proxy en direct est réassemblé au lieu d'un réencodage complet.</p><p class="api"><code>GET /ingest/recordings</code> · <code>POST /ingest/schedules</code> (planification)</p></div></li>
@@ -763,7 +763,7 @@ const MX=[
 ["ffmpeg-launcher (1 par hôte)","aucun accès","aucun accès","aucun accès","← transcoder (HTTP Bearer LAUNCHER_TOKEN) · → Docker Engine par /var/run/docker.sock : create, start, logs (stdout -progress), wait, kill, remove ; nettoyage des orphelins périodique"],
 ["conteneur FFmpeg / bmx","aucun accès","aucun accès","aucun accès (réseau none)","L/É uniquement ses montages : work/<job_id> (Subpath), /input en lecture (proxy en direct), /output = dossier .theia-send-<id> (envoi) ; stdout -progress pipe:1 lu par le lanceur"],
 ["search-sync","SELECT … FOR UPDATE SKIP LOCKED sur search_outbox (200 lignes), DELETE des lignes relayées · L : assets, folders","enqueue et consomme mam:q:search (tâches sync:<id>) ; mam:worker:search-sync:*","aucun accès","→ Elasticsearch :9200 : index/delete _id=<asset.id>, version_type external_gte ; bulk lors d'un réindexage (alias mam-assets)"],
-["ingest (1 instance)","L : ingest_sources (revision, enabled, REC demandé), ingest_schedules · É : ingest_sources.state/state_message, ingest_recordings (receiving → finalizing → completed|failed, attempts), assets (INSERT avec l'id réservé)","SET mam:ingest:heartbeat (EX 120), :capabilities (EX 300), :mxl, :mxl:catalog, :mxl:flowinfo, mam:mxl:live:state:* ; enqueue mam:q:index (finalisation) et mam:q:derive-live (pendant la réception)","PutObject originals/<asset_id> réservé (enregistrement vers Theia) ; segments de lecture MXL en direct","← émetteurs SRT UDP 9000-9003 · ← /dev/shm/mxl · É volume ingest-work/<rec>/stream.ts · É /storages/<id>/<sous-dossier>/.<nom>.partial puis renommage"],
+["ingest (1 instance)","L : ingest_sources (revision, enabled, REC demandé), ingest_schedules · É : ingest_sources.state/state_message, ingest_recordings (receiving → finalizing → completed|failed, attempts), assets (INSERT avec l'id réservé)","SET mam:ingest:heartbeat (EX 120), :capabilities (EX 300), :mxl, :mxl:catalog, :mxl:flowinfo, mam:mxl:live:state:* ; enqueue mam:q:index (finalisation) et mam:q:derive-live (pendant la réception)","PutObject originals/<asset_id> réservé (enregistrement vers Theia) ; segments de lecture MXL en direct","← émetteurs SRT UDP 9000-9003, RTMP TCP 1935-1938 · ← /dev/shm/mxl · É volume ingest-work/<rec>/stream.ts · É /storages/<id>/<sous-dossier>/.<nom>.partial puis renommage"],
 ["storage-mounter (principal + secondaires)","L : storages (config, revision, enabled) · É : storages.state/state_message/access (principal), storage_node_states (par nœud) toutes les 10 s","SET mam:storage-mounter:heartbeat","aucun accès","mount -t cifs / nfs sous STORAGE_HOST_ROOT/<id> ; fichiers témoins .theia-access-<hex> (droits lecture/écriture) ; identifiants SMB dans le volume mountercreds (0600) ; secondaire → principal GET /peer/credentials/{id}"]
 ];
 const LOOPS=[

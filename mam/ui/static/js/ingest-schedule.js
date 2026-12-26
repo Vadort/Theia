@@ -206,7 +206,7 @@ export function scheduleDialog({ api, sources, folders, initial = {}, onDone }) 
     editable ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => addMeta().querySelector('input').focus() }, '+ Ajouter une métadonnée') : null);
   const body = h('div', { class: 'sch-form' },
     !editable ? h('p', { class: 'help' }, 'Lecture seule : droit « Ingest : enregistrer » et droit de dépôt sur le dossier requis pour modifier.') : null,
-    !usable.length && !x ? h('p', { class: 'field-error' }, 'Aucune source SRT où vous pouvez enregistrer.') : null,
+    !usable.length && !x ? h('p', { class: 'field-error' }, 'Aucune source où vous pouvez enregistrer.') : null,
     h('div', { class: 'sch-line sch-main' }, fld('Titre du média', title), fld('Source', source), fld('Dossier du média', folder)),
     h('div', { class: 'sch-line' }, fld('Date', date), fld('Début', start), fld('Fin', end), fld('Marge avant (min)', pre), fld('Marge après (min)', post)),
     h('div', { class: 'sch-line sch-repeat' }, fld('Répéter', repeat), days, untilField),

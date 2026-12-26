@@ -129,7 +129,7 @@ export function validateStorage(v, { creating, account = Boolean((v.username || 
 // Modes d'utilisation d'un stockage (formulaire) : lecture seule, écriture (ingest), playout (étiquette ply).
 export const MODES = [
   ['ro', 'Lecture seule — indexer les médias présents (recommandé)'],
-  ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer'],
+  ['rw', 'Lecture et écriture — un ingest peut y enregistrer'],
   ['ply', 'Playout (étiquette ply) — destination de « Send to », jamais indexé ni surveillé'],
 ];
 

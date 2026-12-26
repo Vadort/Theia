@@ -495,7 +495,7 @@ services:
       resources:
         limits: {cpus: "0.5", memory: 192M}
 
-  # Ingest SRT : ports UDP publiés en mode « host » (pas de maillage de routage : adresse source conservée,
+  # Ingest : ports SRT (UDP) et RTMP (TCP) publiés en mode « host » (pas de maillage de routage : adresse source conservée,
   # latence minimale) sur le nœud de l'ingest (mam.ingest). Une seule instance (ports d'écoute). Un port par entrée.
   ingest:
     logging: *logging
@@ -506,6 +506,8 @@ services:
       INGEST_WORK_ROOT: /ingest
       INGEST_PORT_MIN: "9000"
       INGEST_PORT_MAX: "9003"
+      INGEST_RTMP_PORT_MIN: "1935"
+      INGEST_RTMP_PORT_MAX: "1938"
     secrets: *app-secrets
     command: python -m mam.ingest.recorder
     ports:
@@ -513,6 +515,10 @@ services:
       - {target: 9001, published: 9001, protocol: udp, mode: host}
       - {target: 9002, published: 9002, protocol: udp, mode: host}
       - {target: 9003, published: 9003, protocol: udp, mode: host}
+      - {target: 1935, published: 1935, protocol: tcp, mode: host}
+      - {target: 1936, published: 1936, protocol: tcp, mode: host}
+      - {target: 1937, published: 1937, protocol: tcp, mode: host}
+      - {target: 1938, published: 1938, protocol: tcp, mode: host}
     volumes:
       - ingestwork:/ingest          # enregistrements en cours ou en attente d'envoi
       - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}

@@ -9,7 +9,7 @@ Première version publique, en préparation (0.1.0).
 
 - Médiathèque, recherche, droits par dossier, versions, subclips, métadonnées personnalisées
 - Proxys H.264, vignettes, format pivot, encodage NVENC facultatif, chaque encodage dans un conteneur isolé
-- Ingest SRT et MXL (bêta), stockages SMB / NFS, Send to
+- Ingest SRT, RTMP et MXL (bêta), stockages SMB / NFS, Send to
 - Workflows en briques, avec déclencheurs, livraison, archivage et transcription
 - Statistiques d'activité : heures ingérées, livrées et stockées, par service et par mois
 - Journal de diffusion du playout : passages à l'antenne sur chaque fiche, rapport CSV ; playout simulé pour essayer

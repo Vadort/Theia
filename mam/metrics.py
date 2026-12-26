@@ -144,6 +144,7 @@ def prime(service: str) -> None:
             WORKFLOW_RUNS.labels(outcome)
     if service == "ingest":
         INGEST_BYTES.labels("srt")
+        INGEST_BYTES.labels("rtmp")
         for outcome in ("completed", "retry", "failed"):
             INGEST_FINALIZE.labels(outcome)
 

@@ -16,7 +16,7 @@ export const WORKER_LABELS = {
   transcoder: { name: 'Transcodage', role: 'vignettes, proxys H.264, formats pivot' },
   'search-sync': { name: 'Synchronisation de la recherche', role: 'mise à jour de l’index Elasticsearch' },
 };
-export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS', workflow: 'Moteur de workflows', 'mos-gateway': 'Conduites (MOS)' };
+export const AUX_LABELS = { ingest: 'Ingest (SRT, RTMP, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS', workflow: 'Moteur de workflows', 'mos-gateway': 'Conduites (MOS)' };
 const WORKER_STATES = {
   ok: { label: 'Actif', badge: 'ok' },
   late: { label: 'Sans nouvelles', badge: 'warn' },

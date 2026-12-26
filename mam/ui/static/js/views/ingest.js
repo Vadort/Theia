@@ -122,9 +122,12 @@ export function validateSource(v, { creating, protocol }) {
   if (!Number.isInteger(port) || port < protocol.port_min || port > protocol.port_max) {
     errors.port = `Port entre ${protocol.port_min} et ${protocol.port_max} (plage ouverte sur le serveur).`;
   }
+  const rtmp = protocol.protocol === 'rtmp';
   const latency = Number(v.latency_ms);
-  if (!Number.isInteger(latency) || latency < 20 || latency > 8000) errors.latency_ms = 'Latence entre 20 et 8 000 ms.';
-  if (v.passphrase || creating) {
+  if (!rtmp && (!Number.isInteger(latency) || latency < 20 || latency > 8000)) errors.latency_ms = 'Latence entre 20 et 8 000 ms.';
+  if (rtmp && (v.passphrase || creating)) {
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(v.passphrase)) errors.passphrase = 'Clé de flux de 16 à 64 caractères : lettres sans accent, chiffres, - et _ (bouton « Générer »).';
+  } else if (v.passphrase || creating) {
     if (v.passphrase.length < 10 || v.passphrase.length > 79) errors.passphrase = 'Phrase secrète de 10 à 79 caractères (bouton « Générer » pour en créer une).';
     else if (!/^[\x20-\x7e]+$/.test(v.passphrase)) errors.passphrase = 'Caractères ASCII imprimables uniquement (sans accent).';
   }
@@ -151,6 +154,12 @@ export function ingestTargets(storages, currentId = null) {
   return (storages || []).filter((x) => x.ingest_target || (currentId && x.id === currentId && !x.playout));
 }
 
+/** Protocoles de la page Ingest (MXL a sa propre page). */
+const PAGE_PROTOCOLS = 'srt,rtmp';
+/** Réglages envoyés à l'API pour une source existante : la latence et le chiffrement n'existent qu'en SRT. */
+const savedConfig = (s) => (s.protocol === 'rtmp' ? { port: s.listen_port }
+  : { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length });
+
 const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_seconds', 'max_bytes', 'max_minutes', 'max_gb']);
 
 export async function render({ api, state, params, main, signal, navigate }) {
@@ -164,7 +173,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let watching = null;          // { id, panel } : lecteur ouvert (conservé entre deux actualisations)
   let timer = null;
   let focusKey = null;
-  let protocol = null;
+  let protos = [];
   let pivot = null;
   let storages = [];
   let lastSources = [];
@@ -183,7 +192,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const range = timelineRange(win);
     const seq = ++tlSeq;
     const since = new Date(range.start).toISOString(), until = new Date(range.end).toISOString();
-    const [data, plan] = await Promise.all([api.ingestRecordings({ protocol: 'srt', since, until, limit: 500 }, signal),
+    const [data, plan] = await Promise.all([api.ingestRecordings({ protocol: PAGE_PROTOCOLS, since, until, limit: 500 }, signal),
       api.ingestSchedules({ since, until }, signal)]);
     return seq === tlSeq ? { range, items: data.items, slots: plan.occurrences, schedules: plan.items } : null;
   };
@@ -300,8 +309,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
   };
   const closeForm = (focus = 'new-source') => { replace(formHost); document.getElementById(focus)?.focus(); };
   // --- Création guidée / modification d'une source --------------------------------------------------------
-  const openForm = (source = null, { section } = {}) => {
+  const openForm = (source = null, { section, proto = 'srt', keep = {} } = {}) => {
     const creating = !source;
+    const protocol = protos.find((p) => p.protocol === (source?.protocol || proto)) || protos[0];
+    const rtmp = protocol.protocol === 'rtmp';
+    const secretLabel = rtmp ? 'Clé de flux' : 'Phrase secrète (chiffrement)';
     const ids = (n) => `src-${n}`;
     const req = (text) => [text, h('span', { class: 'req', 'aria-hidden': 'true' }, ' *'), h('span', { class: 'visually-hidden' }, ' (obligatoire)')];
     const input = (n, attrs) => h('input', { id: ids(n), name: n, autocomplete: 'off', ...attrs });
@@ -312,10 +324,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
         help ? h('p', { class: 'help', id: `${control.id}-help` }, help) : null);
     };
     // Essentiel
-    const name = input('name', { type: 'text', maxlength: '100', value: source?.name ?? '', placeholder: 'Plateau A' });
+    const name = input('name', { type: 'text', maxlength: '100', value: source?.name ?? keep.name ?? '', placeholder: 'Plateau A' });
     const port = input('port', { type: 'number', min: String(protocol.port_min), max: String(protocol.port_max), step: '1', inputmode: 'numeric',
       value: String(source?.listen_port ?? freePort(lastSources, protocol)) });
-    const pass = input('passphrase', { type: 'password', maxlength: '79', autocomplete: 'new-password', class: 'mono' });
+    const pass = input('passphrase', { type: 'password', maxlength: rtmp ? '64' : '79', autocomplete: 'new-password', class: 'mono' });
     let replacingPass = creating;
     const passSlot = h('div');
     const reveal = h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': 'false', onclick: () => {
@@ -329,7 +341,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       pass.type = 'text';
       reveal.setAttribute('aria-pressed', 'true');
       reveal.textContent = 'Masquer';
-      announce('Phrase secrète générée : notez-la pour l’émetteur, elle ne sera plus affichée après l’enregistrement.');
+      announce(rtmp ? 'Clé de flux générée : notez-la pour l’émetteur, elle ne sera plus affichée après l’enregistrement.'
+        : 'Phrase secrète générée : notez-la pour l’émetteur, elle ne sera plus affichée après l’enregistrement.');
       pass.focus();
       pass.select();
     } }, 'Générer');
@@ -337,29 +350,31 @@ export async function render({ api, state, params, main, signal, navigate }) {
       if (replacingPass) {
         pass.setAttribute('aria-describedby', `${pass.id}-help`);
         pass.setAttribute('aria-required', 'true');
-        replace(passSlot, h('div', { class: 'field' }, h('label', { for: pass.id }, ...req('Phrase secrète (chiffrement)')),
+        replace(passSlot, h('div', { class: 'field' }, h('label', { for: pass.id }, ...req(secretLabel)),
           h('div', { class: 'input-row' }, pass, generate, reveal),
-          h('p', { class: 'help', id: `${pass.id}-help` }, '10 à 79 caractères ASCII. À saisir aussi dans l’émetteur : notez-la, elle ne sera plus affichée après l’enregistrement.')));
+          h('p', { class: 'help', id: `${pass.id}-help` }, rtmp
+            ? '16 à 64 lettres et chiffres. À coller dans l’émetteur (OBS : « Clé de stream ») : notez-la, elle ne sera plus affichée après l’enregistrement.'
+            : '10 à 79 caractères ASCII. À saisir aussi dans l’émetteur : notez-la, elle ne sera plus affichée après l’enregistrement.')));
       } else {
-        replace(passSlot, h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Phrase secrète (chiffrement)'),
+        replace(passSlot, h('div', { class: 'field' }, h('span', { class: 'field-label' }, secretLabel),
           h('p', { class: 'secret-set' }, icon('lock', { size: 15 }), ' Enregistrée — masquée ',
             h('button', { type: 'button', class: 'btn btn-small', id: ids('replace-passphrase'), onclick: () => { replacingPass = true; drawPass(); pass.focus(); } },
-              'Remplacer la phrase secrète')),
+              rtmp ? 'Remplacer la clé de flux' : 'Remplacer la phrase secrète')),
           h('p', { class: 'help' }, 'La remplacer oblige à mettre à jour l’émetteur.')));
       }
     };
     drawPass();
-    const enabled = h('input', { type: 'checkbox', id: ids('enabled'), checked: source ? source.enabled : true });
+    const enabled = h('input', { type: 'checkbox', id: ids('enabled'), checked: source ? source.enabled : keep.enabled ?? true });
     // Destination
     const folder = h('select', { id: ids('folder_id') }, h('option', { value: '' }, '— Choisir un dossier —'),
       [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'))
-        .map(({ f, label }) => h('option', { value: f.id, selected: source?.folder_id === f.id }, label)));
+        .map(({ f, label }) => h('option', { value: f.id, selected: (source?.folder_id ?? keep.folder) === f.id }, label)));
     // Stockages proposés : jamais un stockage de playout (ply), lecture et écriture confirmées (règle vérifiée par l'API).
     const writable = ingestTargets(storages, source?.storage_id);
     const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet de Theia'),
-      writable.map((x) => h('option', { value: x.id, selected: source?.storage_id === x.id },
+      writable.map((x) => h('option', { value: x.id, selected: (source?.storage_id ?? keep.storage) === x.id },
         `Stockage « ${x.name} » (${x.protocol.toUpperCase()})${x.ingest_target ? '' : ' — droits non confirmés, à changer'}`)));
-    const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
+    const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? keep.subdir ?? '', placeholder: 'Direct/SRT' });
     const subdirField = fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.');
     const syncStorage = () => { subdirField.hidden = !storageSel.value; };
     storageSel.addEventListener('change', syncStorage);
@@ -373,10 +388,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const gb = input('max_gb', { type: 'number', min: '0.01', step: '0.01', placeholder: protocol.max_bytes ? '' : 'Sans limite',
       value: sizeLimit ? String(Math.round((sizeLimit / 1024 ** 3) * 100) / 100) : '' });
     const advanced = h('details', { class: 'advanced', open: section === 'advanced' },
-      h('summary', {}, 'Options SRT avancées (latence, chiffrement, limites)'),
+      h('summary', {}, rtmp ? 'Options avancées (limites)' : 'Options SRT avancées (latence, chiffrement, limites)'),
       h('div', { class: 'form-grid' },
-        fld('Latence (ms)', latency, '120 ms sur un réseau local ; 500 à 2 000 ms sur Internet ou un réseau instable. Doit correspondre à l’émetteur.'),
-        fld('Chiffrement', key, 'AES-128 suffit dans la plupart des cas ; l’émetteur doit utiliser la même longueur de clé.'),
+        rtmp ? null : fld('Latence (ms)', latency, '120 ms sur un réseau local ; 500 à 2 000 ms sur Internet ou un réseau instable. Doit correspondre à l’émetteur.'),
+        rtmp ? null : fld('Chiffrement', key, 'AES-128 suffit dans la plupart des cas ; l’émetteur doit utiliser la même longueur de clé.'),
         fld('Durée maximale par enregistrement (min)', minutes, `Au-delà, l’enregistrement s’arrête (maximum ${Math.floor(protocol.max_duration_seconds / 60)} min).`),
         fld('Taille maximale par enregistrement (Gio)', gb, protocol.max_bytes
           ? `Au-delà, l’enregistrement s’arrête (maximum ${formatBytes(protocol.max_bytes)}).`
@@ -388,14 +403,23 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const formMsg = h('div', { 'aria-live': 'polite' });
     const step = (n, title, ...content) => h('section', { class: 'wizard-step', 'aria-labelledby': `src-step-${n}` },
       h('h3', { id: `src-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
+    // Protocole : choisi à la création seulement ; les champs communs déjà remplis sont gardés.
+    const protocolChoice = !creating || protos.length < 2 ? null : h('fieldset', { class: 'field ingest-proto' }, h('legend', { class: 'field-label' }, 'Protocole'),
+      protos.map((p) => h('label', {}, h('input', { type: 'radio', name: 'src-protocol', value: p.protocol, id: ids(`proto-${p.protocol}`), checked: p === protocol,
+        onchange: () => { openForm(null, { proto: p.protocol, keep: { name: name.value, folder: folder.value, storage: storageSel.value, subdir: subdir.value, enabled: enabled.checked } });
+          document.getElementById(ids(`proto-${p.protocol}`))?.focus(); } }),
+      ` ${p.label} — `, p.protocol === 'rtmp' ? 'OBS, vMix, drones, téléphones ; non chiffré' : 'encodeurs et régies ; chiffré, conseillé')));
     const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-src-form' },
-      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`),
-      h('p', { class: 'help' }, 'Theia écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
+      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source' : `Modifier « ${source.name} »`),
+      h('p', { class: 'help' }, rtmp ? 'Theia écoute sur un port TCP ; l’émetteur (OBS, vMix, drone, téléphone…) y envoie son flux avec la clé. Champs '
+        : 'Theia écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
         h('span', { class: 'req' }, '*'), ' obligatoires.'),
       formMsg,
-      step(1, 'Source', h('div', { class: 'form-grid' },
+      step(1, 'Source', protocolChoice,
+        rtmp ? h('p', { class: 'notice notice-warn', role: 'note' }, 'RTMP n’est pas chiffré : la clé et les images circulent en clair. À réserver au réseau interne ou à un VPN ; sinon, choisir SRT.') : null,
+        h('div', { class: 'form-grid' },
         fld('Nom de la source', name, 'Ex. « Plateau A » ou « Car régie » : sert aussi au titre des médias reçus.', { required: true }),
-        fld(`Port UDP (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur. Premier port libre proposé.', { required: true })),
+        fld(`Port ${(protocol.transport || 'udp').toUpperCase()} (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur. Premier port libre proposé.', { required: true })),
       passSlot,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Démarrer l’écoute dès l’enregistrement'))),
       step(2, 'Destination de l’enregistrement', h('div', { class: 'form-grid' },
@@ -403,7 +427,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place. Seuls les stockages en lecture et écriture confirmées sont proposés (jamais un stockage de playout).'
           : 'Aucun stockage réseau en lecture et écriture confirmées (les stockages de playout « ply » sont exclus) : voir le menu Stockage.'),
         subdirField),
-      h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux SRT tel que reçu (MPEG-TS, sans réencodage).'),
+      h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux tel que reçu (MPEG-TS, sans réencodage).'),
         h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', hasCap(state.me, 'settings.manage') ? h('a', { href: '#/admin/settings' }, 'Changer dans Paramètres') : null),
         h('p', { class: 'help' }, 'Vignette et proxy H.264 sont ensuite produits comme pour un dépôt ; un proxy provisoire permet de regarder pendant la réception.'))),
       step(3, 'Vérifier et enregistrer', advanced, h('div', { class: 'actions' }, testBtn), testResult),
@@ -425,7 +449,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const values = () => ({ name: name.value, folder_id: folder.value, port: port.value, latency_ms: latency.value,
       passphrase: replacingPass ? pass.value : '', max_minutes: minutes.value, max_gb: gb.value });
     const config = (v) => {
-      const c = { port: Number(port.value), latency_ms: Number(latency.value), key_length: Number(key.value) };
+      const c = { port: Number(port.value), ...(rtmp ? {} : { latency_ms: Number(latency.value), key_length: Number(key.value) }) };
       if (v.passphrase) c.passphrase = v.passphrase;
       return c;
     };
@@ -469,15 +493,15 @@ export async function render({ api, state, params, main, signal, navigate }) {
       // Toute modification autre que le nom relance l'écoute : une réception en cours serait interrompue.
       if (!creating && source.state === 'receiving') {
         const onlyName = payload.enabled === source.enabled && payload.folder_id === source.folder_id && !v.passphrase
-          && payload.config.port === source.listen_port && payload.config.latency_ms === source.config.latency_ms
-          && payload.config.key_length === source.config.key_length && payload.max_duration_seconds === source.max_duration_seconds
+          && payload.config.port === source.listen_port && (rtmp || (payload.config.latency_ms === source.config.latency_ms
+          && payload.config.key_length === source.config.key_length)) && payload.max_duration_seconds === source.max_duration_seconds
           && (payload.max_bytes || null) === (source.max_bytes || null) && (payload.storage_id || null) === (source.storage_id || null)
           && (payload.storage_subdir || null) === (source.storage_subdir || null);
         if (!onlyName) {
           const ok = await confirmDialog({ title: `Interrompre la réception de « ${source.name} » ?`,
             message: 'Un flux est en cours de réception. Enregistrer ces modifications redémarre l’écoute.',
             consequences: ['La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.',
-              'L’émetteur devra se reconnecter (avec la nouvelle phrase secrète si elle change).'],
+              rtmp ? 'L’émetteur devra se reconnecter (avec la nouvelle clé de flux si elle change).' : 'L’émetteur devra se reconnecter (avec la nouvelle phrase secrète si elle change).'],
             confirmLabel: 'Enregistrer et redémarrer l’écoute' });
           if (!ok) return;
         }
@@ -502,7 +526,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     });
     replace(formHost, form);
     syncStorage();
-    (section === 'destination' ? folder : section === 'advanced' ? latency : name).focus();
+    (section === 'destination' ? folder : section === 'advanced' ? (rtmp ? minutes : latency) : name).focus();
   };
 
   // --- Actions sur une source -----------------------------------------------------------------------------
@@ -544,7 +568,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     }
     list.push(btn('Tester', 'test', (e) => act(e.currentTarget, 'Vérification…', async () => {
       const r = await api.testIngestSource({ protocol: s.protocol, source_id: s.id, folder_id: s.folder_id, storage_id: s.storage_id,
-        storage_subdir: s.storage_subdir, config: { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length } });
+        storage_subdir: s.storage_subdir, config: savedConfig(s) });
       const bad = r.checks.filter((c) => c.status !== 'ok');
       formMessage(msg, r.ok ? 'ok' : 'error', `« ${s.name} » : ${r.ok ? 'configuration valide' : 'à corriger'}${bad.length ? ` — ${bad.map((c) => `${c.label} : ${c.message}`).join(' ; ')}` : '.'}`);
     }, `test-${s.id}`)));
@@ -553,7 +577,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       const ok = await confirmDialog({ title: `Supprimer la source « ${s.name} » ?`,
         message: 'L’émetteur ne pourra plus se connecter sur ce port.',
         consequences: [s.state === 'receiving' ? 'La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.' : 'Aucune réception n’est en cours.',
-          'Les médias déjà reçus et l’historique des enregistrements sont conservés.', 'La phrase secrète est effacée.'],
+          'Les médias déjà reçus et l’historique des enregistrements sont conservés.', s.protocol === 'rtmp' ? 'La clé de flux est effacée.' : 'La phrase secrète est effacée.'],
         confirmLabel: 'Supprimer la source' });
       if (!ok) return;
       try {
@@ -596,14 +620,15 @@ export async function render({ api, state, params, main, signal, navigate }) {
     let details = null;
     if (s.address) {
       const addr = h('input', { type: 'text', readonly: true, value: s.address, id: `addr-${s.id}`, class: 'mono', 'aria-describedby': `addr-${s.id}-help` });
-      details = [h('div', { class: 'field' }, h('label', { for: addr.id }, 'Adresse à saisir dans l’émetteur (mode caller)'),
+      details = [h('div', { class: 'field' }, h('label', { for: addr.id }, s.protocol === 'rtmp' ? 'Adresse à saisir dans l’émetteur (OBS : « Serveur »)' : 'Adresse à saisir dans l’émetteur (mode caller)'),
         h('div', { class: 'input-row' }, addr, copyButton(addr)),
-        h('p', { class: 'help', id: `addr-${s.id}-help` }, `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`,
+        h('p', { class: 'help', id: `addr-${s.id}-help` }, s.protocol === 'rtmp' ? `Clé de flux ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}, à saisir à part. Flux non chiffré.`
+          : `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`,
           s.address_note ? [' ', h('strong', {}, s.address_note)] : null)),
       h('dl', { class: 'meta compact' },
         h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
-        h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`),
-        h('dt', {}, 'Chiffrement'), h('dd', {}, `AES-${s.config.key_length * 8}`),
+        s.protocol === 'rtmp' ? null : [h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`)],
+        h('dt', {}, 'Chiffrement'), h('dd', {}, s.protocol === 'rtmp' ? 'Aucun' : `AES-${s.config.key_length * 8}`),
         h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${s.max_bytes ? formatBytes(s.max_bytes) : 'sans limite de taille'} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },
@@ -760,10 +785,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (!quiet) replace(live, loadingState('Chargement des ingests…'));
     let src, recs, active, tl;
     try {
-      // Page Ingest : SRT (MXL : page MXL, un seul parcours par protocole).
-      [src, recs, active, tl] = await Promise.all([api.ingestSources(signal, 'srt'),
-        api.ingestRecordings({ status: statusFilter || undefined, protocol: 'srt', limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal),
-        api.ingestRecordings({ status: 'receiving', protocol: 'srt', limit: 100 }, signal),
+      // Page Ingest : SRT et RTMP (MXL : page MXL, un seul parcours par protocole).
+      [src, recs, active, tl] = await Promise.all([api.ingestSources(signal, PAGE_PROTOCOLS),
+        api.ingestRecordings({ status: statusFilter || undefined, protocol: PAGE_PROTOCOLS, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal),
+        api.ingestRecordings({ status: 'receiving', protocol: PAGE_PROTOCOLS, limit: 100 }, signal),
         fetchTimeline(timeline.window())]);
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
@@ -792,7 +817,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
           counts.receiving ? h('strong', {}, `${counts.receiving} en réception`) : '0 en réception') : null),
       src.items.length ? h('ul', { class: 'ingest-sources' }, src.items.map((s) => sourceCard(s, receiving.get(s.current_recording_id))))
         : stateBox({ kind: 'empty', title: 'Aucune source',
-          message: admin ? 'Créez une source en haut de la page : « Nouvelle source SRT » (flux reçu sur un port UDP).'
+          message: admin ? 'Créez une source en haut de la page : « Nouvelle source » (SRT ou RTMP).'
             : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.' })));
     config.push(destinations(src.items));
     // Configuration à part : repliée par défaut (la timeline remplace la vue des sources), ouverte s'il n'y a
@@ -821,8 +846,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   replace(main, pageHeader('Ingest'), loadingState('Chargement…'));
   try {
-    const protos = await api.ingestProtocols(signal);
-    protocol = protos.find((p) => p.protocol === 'srt');
+    const known = await api.ingestProtocols(signal);
+    protos = PAGE_PROTOCOLS.split(',').map((id) => known.find((p) => p.protocol === id)).filter(Boolean);
   } catch (err) {
     timeline.destroy();
     if (signal.aborted) return undefined;
@@ -831,9 +856,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
   }
   [pivot, storages] = await Promise.all([api.pivotSettings(signal).catch(() => null),
     api.storages(signal).then((d) => d.items).catch(() => [])]);
-  const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
+  const newBtn = admin && protos.length ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source') : null;
   replace(main, pageHeader('Ingest', newBtn),
-    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT : chaque source écoute en permanence (signal visible) et n’enregistre qu’entre ● REC et ■ STOP ou pendant un créneau planifié (glissez sur une ligne de la timeline pour planifier), tel quel, sans réencodage. Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
+    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT ou RTMP : chaque source écoute en permanence (signal visible) et n’enregistre qu’entre ● REC et ■ STOP ou pendant un créneau planifié (glissez sur une ligne de la timeline pour planifier), tel quel, sans réencodage. Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
     msg, formHost,
     h('section', { 'aria-labelledby': 'h-timeline' },

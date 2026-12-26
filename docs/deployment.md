@@ -53,7 +53,7 @@ Exemple : manager `192.168.1.73`, worker `192.168.1.173`, utilisateur `mam`. Tou
 | 4. Installation | `sudo -E scripts/install.sh --swarm --worker mam@192.168.1.173` |
 | 5. Vérification | `scripts/swarm.sh verify` |
 
-Pour deux workers : répéter `--worker`. Le premier reçoit les flux SRT.
+Pour deux workers : répéter `--worker`. Le premier reçoit les flux SRT et RTMP.
 
 **Prérequis de chaque nœud** : Docker Engine 26 ou plus, même type de processeur, modules `cifs` et `nfs`, adresse IP fixe, **veille désactivée**.
 
@@ -88,6 +88,7 @@ Le script installe ensuite la prise en charge par Docker, après accord. Sans ca
 | utilisateurs → manager, en local | 8000/tcp, 3000/tcp |
 | utilisateurs → manager, en HTTPS | 80/tcp, 443/tcp, et 3000/tcp, 8443/tcp avec l'accès par adresse IP |
 | émetteurs SRT → premier worker | 9000-9003/udp |
+| émetteurs RTMP → premier worker | 1935-1938/tcp (non chiffré : réseau interne) |
 | serveur de rédaction → premier worker | 10540/tcp, 10541/tcp (MOS, sans chiffrement), ouverts à sa seule adresse : question du script, ou `--newsroom IP` |
 
 ⚠ Ne jamais ouvrir 2377, 7946 ni 4789 sur Internet.
@@ -160,6 +161,7 @@ ou répondre « production » à la première question du script. Le nom doit me
 | Grafana | `http://IP_MANAGER:3000` | `https://GRAFANA_HOST`, et `https://IP_MANAGER:3000` |
 | Traefik | — | `https://traefik.MAM_HOST`, et `https://IP_MANAGER:8443` |
 | SRT | `srt://IP_WORKER_1:9000` à `9003` | idem |
+| RTMP | `rtmp://IP_WORKER_1/live` (1935), puis `:1936` à `:1938` | idem |
 
 `--https-ip off` retire l'accès par adresse IP. `--no-https` revient en local. Avec firewalld :
 `firewall-cmd --permanent --add-service=http --add-service=https`, puis `firewall-cmd --reload`.

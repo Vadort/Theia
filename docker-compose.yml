@@ -325,7 +325,7 @@ services:
     cpus: 0.5           # bridé 40 % du temps à 0.25 : démarrage des jobs FFmpeg retardé
     mem_limit: 192m
 
-  # Ingest de flux (SRT) : écoute sur une plage de ports UDP, enregistre le flux reçu sans réencodage,
+  # Ingest de flux (SRT en UDP, RTMP en TCP) : écoute sur deux plages de ports, enregistre le flux reçu sans réencodage,
   # puis le dépose dans le stockage et la médiathèque. Indépendant des workers FFmpeg : une file de
   # transcodage saturée n'interrompt pas la réception. Une seule instance (ports d'écoute).
   # Ports publiés sur 127.0.0.1 par défaut : les ouvrir au réseau (INGEST_BIND=0.0.0.0) est une décision
@@ -340,8 +340,11 @@ services:
       INGEST_WORK_ROOT: /ingest
       INGEST_PORT_MIN: ${INGEST_PORT_MIN:-9000}
       INGEST_PORT_MAX: ${INGEST_PORT_MAX:-9003}
+      INGEST_RTMP_PORT_MIN: ${INGEST_RTMP_PORT_MIN:-1935}
+      INGEST_RTMP_PORT_MAX: ${INGEST_RTMP_PORT_MAX:-1938}
     ports:
       - "${INGEST_BIND:-127.0.0.1}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}/udp"
+      - "${INGEST_BIND:-127.0.0.1}:${INGEST_RTMP_PORT_MIN:-1935}-${INGEST_RTMP_PORT_MAX:-1938}:${INGEST_RTMP_PORT_MIN:-1935}-${INGEST_RTMP_PORT_MAX:-1938}/tcp"
     volumes:
       - ingestwork:/ingest  # enregistrements en cours ou en attente d'envoi (supprimés après)
       - type: bind   # stockages SMB/NFS montés par storage-mounter (écriture : un ingest peut y déposer ses fichiers)

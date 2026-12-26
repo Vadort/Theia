@@ -1,7 +1,7 @@
 {
   "uid": "mam-ingest",
   "title": "Theia — Ingest",
-  "description": "Enregistrements des flux SRT et MXL, proxys en direct, flux MXL du serveur, service d'enregistrement.",
+  "description": "Enregistrements des flux SRT, RTMP et MXL, proxys en direct, flux MXL du serveur, service d'enregistrement.",
   "tags": [
     "mam"
   ],
@@ -84,7 +84,7 @@
     {
       "type": "timeseries",
       "title": "Enregistrements par statut",
-      "description": "Enregistrements des flux SRT par statut (receiving, finalizing, completed, failed), d'après la base.",
+      "description": "Enregistrements des flux SRT et RTMP par statut (receiving, finalizing, completed, failed), d'après la base.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -276,7 +276,7 @@
     {
       "type": "stat",
       "title": "Réceptions en cours",
-      "description": "Flux SRT en cours de réception par le service d'ingest.",
+      "description": "Flux SRT et RTMP en cours de réception par le service d'ingest.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -335,7 +335,7 @@
     {
       "type": "timeseries",
       "title": "Débit reçu",
-      "description": "Débit moyen des flux SRT, compté à la fin de chaque réception (0 entre deux réceptions).",
+      "description": "Débit moyen des flux SRT et RTMP, compté à la fin de chaque réception (0 entre deux réceptions).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

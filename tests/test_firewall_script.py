@@ -65,6 +65,7 @@ def test_first_worker_gets_ssh_from_manager_and_srt(env):
     rules = allowed(r.stdout)
     assert rule(M, 22, "tcp", "ssh-depuis-manager") in rules
     assert rule("192.168.1.0/24", "9000:9003", "udp", "srt-ingest") in rules
+    assert rule("192.168.1.0/24", "1935:1938", "tcp", "rtmp-ingest") in rules
     assert rule(W2, 2377, "tcp", "swarm-gestion") in rules and rule(M, 4789, "udp", "swarm-overlay") in rules
     assert not any(f"from {W1} " in x for x in rules)
     assert "premier worker" in r.stdout
@@ -73,7 +74,7 @@ def test_first_worker_gets_ssh_from_manager_and_srt(env):
 def test_second_worker_has_no_srt(env):
     r = run(env, "--manager", M, "--worker", W1, "--worker", W2, "--lan", "192.168.1.0/24", "--node", W2, "--dry-run")
     assert r.returncode == 0, r.stderr
-    assert not any("9000:9003" in x for x in allowed(r.stdout))
+    assert not any("9000:9003" in x or "1935:1938" in x for x in allowed(r.stdout))
 
 
 def test_newsroom_ports_open_to_the_newsroom_only(env):

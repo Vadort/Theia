@@ -154,7 +154,7 @@ ask_options() {
         [ "$v" = "$cbind" ] || CONSOLES_BIND_OPT=$v
       fi
       if [ -z "$INGEST_BIND_OPT" ]; then
-        ask_val v "Adresse d'écoute SRT (0.0.0.0 pour recevoir du réseau)" "$ibind" ok_ip "adresse IPv4"
+        ask_val v "Adresse d'écoute SRT et RTMP (0.0.0.0 pour recevoir du réseau)" "$ibind" ok_ip "adresse IPv4"
         [ "$v" = "$ibind" ] || INGEST_BIND_OPT=$v
       fi
       if [ -z "$MOS_BIND_OPT" ]; then

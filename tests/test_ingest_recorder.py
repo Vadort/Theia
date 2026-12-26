@@ -2,6 +2,7 @@
 reprise sans doublon, limites, espace disque, arrêt et redémarrage ; puis un vrai flux SRT (FFmpeg)."""
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -594,6 +595,67 @@ def test_real_srt_stream_rec_then_stop_keeps_sender_connected(env):
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", r.local_path],
                            capture_output=True, text=True)
     assert probe.stdout.strip() == "h264"
+
+
+def _h264():
+    names = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout if shutil.which("ffmpeg") else ""
+    return next((n for n in ("libx264", "libopenh264") if n in names), None)
+
+
+@pytest.mark.skipif(not _h264(), reason="FFmpeg avec un encodeur H.264 requis")
+def test_real_rtmp_wrong_key_refused_then_rec_and_stop(env):
+    """Vrai flux RTMP : mauvaise clé refusée, signalée et rien d'enregistré même REC armé ; bonne clé sur la même écoute →
+    REC / STOP comme en SRT, l'émetteur reste connecté ; arrêt de la source → port rendu."""
+    rec, Session, _, _, ids, _, _, _ = env
+    rec.process_factory = Process
+    key, port = "cle-de-flux-0123456789", 19557
+    with Session() as s:
+        src = s.get(IngestSource, ids["source"])
+        src.protocol, src.listen_port, src.config, src.secret = "rtmp", port, {}, key
+        s.commit()
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.run)
+    t.start()
+
+    def send(with_key, seconds):
+        return subprocess.Popen(["ffmpeg", "-nostdin", "-v", "quiet", "-re", "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x240:rate=25",
+                                 "-c:v", _h264(), "-b:v", "500k", "-g", "25", "-f", "flv", f"rtmp://127.0.0.1:{port}/live/{with_key}"])
+    try:
+        time.sleep(1.5)
+        assert send("mauvaise-cle-0123456789", 3).wait(15) != 0
+        _wait(lambda: "clé de flux incorrecte" in (_message(Session, ids) or ""), 5)
+        assert "mauvaise" not in _message(Session, ids) and recordings(Session) == [] and _state(Session, ids) == "listening"
+        sender = send(key, 9)
+        _wait(lambda: _state(Session, ids) == "receiving", 10)
+        time.sleep(2)
+        _arm(Session, ids, False)
+        _wait(lambda: recordings(Session)[0].status == "finalizing", 5)
+        assert sender.poll() is None and _state(Session, ids) == "connected"
+        sender.wait(15)
+        _wait(lambda: _state(Session, ids) == "listening", 5)               # prête pour une reconnexion
+    finally:
+        w.stop()
+        t.join(15)
+    assert not t.is_alive()
+    [r] = recordings(Session)
+    assert r.end_reason == "rec_stopped" and r.duration_seconds >= 1 and r.bytes_received > 10_000
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", r.local_path], capture_output=True, text=True)
+    assert "h264" in probe.stdout
+    with socket.socket() as probe_port:
+        assert probe_port.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_rtmp_port_already_used_is_explained(env):
+    rec, Session, _, _, ids, _, _, _ = env
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg absent")
+    rec.process_factory = Process
+    with socket.create_server(("0.0.0.0", 0)) as busy, Session() as s:
+        src = s.get(IngestSource, ids["source"])
+        src.protocol, src.listen_port, src.config, src.secret = "rtmp", busy.getsockname()[1], {}, "cle-de-flux-0123456789"
+        s.commit()
+        assert worker(rec, Session, ids["source"]).listen_once() > 0
+    assert _state(Session, ids) == "error" and "port déjà utilisé" in _message(Session, ids)
 
 
 # --- Planification ---------------------------------------------------------------------------------------

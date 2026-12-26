@@ -1,4 +1,4 @@
-"""Ingest : sources de flux (SRT pour l'instant) et enregistrements reçus.
+"""Ingest : sources de flux (SRT, RTMP, MXL) et enregistrements reçus.
 
 - Configuration des sources (création, modification, suppression) : administrateurs connectés par session.
   Les paramètres propres au protocole sont validés par son connecteur (mam.ingest.connectors) ; la phrase
@@ -26,7 +26,7 @@ from mam.auth import Principal
 from mam.config import get_settings
 from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY, mxl
 from mam.ingest.announce import announce_host, announce_note
-from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
+from mam.ingest.connectors import ConfigError, get_connector, protocols
 from mam.models import Asset, Folder, IngestRecording, IngestSource, Storage
 from mam.storages.spec import SpecError, validate_subdir
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map, in_folders
@@ -35,6 +35,7 @@ from mam.queue import TaskQueue, get_queue
 log = logging.getLogger("mam.api.ingest")
 router = APIRouter(prefix="/ingest", tags=["ingest"])
 HEARTBEAT_STALE_SECONDS = 20
+PROTOCOLS = "^[a-z0-9]{1,32}(,[a-z0-9]{1,32}){0,7}$"
 
 
 def field_error(loc: list[str], message: str, code: int = 422) -> HTTPException:
@@ -63,7 +64,7 @@ class SourceIn(BaseModel):
     max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
     max_bytes: int | None = Field(None, description="taille maximale d'un enregistrement ; absent ou 0 : aucune limite "
                                   "(sauf plafond INGEST_MAX_BYTES s'il est défini)")
-    config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase)")
+    config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase ; RTMP : port, passphrase = clé de flux)")
     storage_id: uuid.UUID | None = Field(None, description="écrire les fichiers reçus sur ce stockage SMB/NFS (en écriture)")
     storage_subdir: str | None = Field(None, max_length=200)
 
@@ -405,7 +406,6 @@ def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
                    principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[ProtocolOut]:
     """Connecteurs d'ingest (SRT, MXL…), leurs paramètres et leur disponibilité réelle dans le service d'ingest
     (outils présents, configuration) : un protocole indisponible est signalé, jamais simulé."""
-    lo, hi = port_range()
     s = get_settings()
     caps = ingest_capabilities(queue) if service_online(queue) else {}
     out = []
@@ -414,6 +414,7 @@ def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
         available, reason = (cap.get("available"), cap.get("reason")) if cap else (None, None)
         if c.protocol == "mxl" and not s.mxl_domains:
             available, reason = False, "MXL non configuré sur ce serveur (MXL_DOMAINS vide)"
+        lo, hi = c.ports()
         out.append(ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
                                max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes or None,
                                network=bool(c.transport), available=available, unavailable_reason=reason))
@@ -442,7 +443,7 @@ def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)], db: Annotate
 def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
                  queue: Annotated[TaskQueue, Depends(get_queue)],
                  principal: Annotated[Principal, Depends(require_scope("read"))],
-                 protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt")] = None) -> SourceListOut:
+                 protocol: Annotated[str | None, Query(pattern=PROTOCOLS, description="ex. srt ; plusieurs : srt,rtmp")] = None) -> SourceListOut:
     """Sources d'ingest et leur état (réception, erreurs) ; toutes les sources et leurs paramètres complets avec le
     droit « Ingest : gérer ». Droit « Ingest : voir » requis."""
     check_capability(db, principal, "ingest.view")
@@ -453,7 +454,7 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
     host = _host(request)
     items = [_source_out(db, s, rights(s.folder_id), admin, online, host, record)
              for s in db.scalars(select(IngestSource).order_by(IngestSource.name))
-             if (admin or Right.READ in rights(s.folder_id)) and (not protocol or s.protocol == protocol)]
+             if (admin or Right.READ in rights(s.folder_id)) and (not protocol or s.protocol in protocol.split(","))]
     return SourceListOut(items=items, service_online=online)
 
 
@@ -543,8 +544,8 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
         raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
     cfg = _validate_config(db, body.protocol, body.config, source)
     checks: list[TestCheck] = []
-    lo, hi = port_range()
     connector = get_connector(body.protocol)
+    lo, hi = connector.ports()
     if connector.transport:
         checks.append(TestCheck(key="config", label=f"Paramètres {connector.protocol.upper()}", status="ok",
                                 message=f"port {cfg.listen_port} libre (plage {lo}–{hi}), {connector.describe(cfg.config)}"))
@@ -694,7 +695,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(require_scope("read"))],
                     source_id: Annotated[uuid.UUID | None, Query()] = None,
                     status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
-                    protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt (la page Ingest) ou mxl (la page MXL)")] = None,
+                    protocol: Annotated[str | None, Query(pattern=PROTOCOLS, description="ex. srt,rtmp (la page Ingest) ou mxl (la page MXL)")] = None,
                     since: Annotated[datetime | None, Query(description="timeline : enregistrements encore en cours ou terminés après cet instant")] = None,
                     until: Annotated[datetime | None, Query(description="timeline : enregistrements commencés avant cet instant")] = None,
                     limit: Annotated[int, Query(ge=1, le=500)] = 25,
@@ -713,7 +714,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
         readable = [fid for fid, r in folder_rights_map(db, principal).items() if Right.READ in r]
         visible.append(in_folders(db, IngestRecording.folder_id, readable))
     if protocol:
-        visible.append(IngestRecording.protocol == protocol)
+        visible.append(IngestRecording.protocol.in_(protocol.split(",")))
     counts = dict(db.execute(select(IngestRecording.status, func.count()).where(*visible)
                              .group_by(IngestRecording.status)).all())
     filters = list(visible)

@@ -158,7 +158,7 @@ Un **groupe** réunit des personnes qui ont besoin des mêmes droits. Un compte 
 |---|---|---|
 | Ingest | `ingest.view` | page Ingest : sources visibles (dossiers lisibles), adresse de connexion, enregistrements |
 | | `ingest.manage` | créer, modifier, tester, démarrer/arrêter, supprimer une source (dossier cible : droit de dépôt requis), relancer un enregistrement, flux MXL de l'ingest |
-| | `ingest.record` | **● REC / ■ STOP** d'une source SRT et **planification** des enregistrements (droit de dépôt sur le dossier de destination, ou sur le dossier du média planifié, aussi requis). Non attribué par défaut : à donner aux opérateurs d'enregistrement (administrateurs : toujours) |
+| | `ingest.record` | **● REC / ■ STOP** d'une source et **planification** des enregistrements (droit de dépôt sur le dossier de destination, ou sur le dossier du média planifié, aussi requis). Non attribué par défaut : à donner aux opérateurs d'enregistrement (administrateurs : toujours) |
 | MXL | `mxl.view` / `mxl.manage` | page MXL, aperçu en direct / domaine, enregistrements MXL |
 | Stockage | `storages.view` | page Stockage (tous les stockages, parcours, historique des scans) |
 | | `storages.scan` | « Indexer maintenant » |

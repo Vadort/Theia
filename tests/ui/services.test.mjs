@@ -1828,3 +1828,14 @@ test('statistiques : heures lisibles, séries par service, haut de l’axe', asy
   assert.deepEqual(series(data, 'ingested').map((p) => p.seconds), [0, 15]);
   assert.deepEqual(series(data, 'ingested', 'B')[1], { month: '2026-12', count: 1, seconds: 5, bytes: 2 });
 });
+
+test('ingest RTMP : clé de flux contrôlée, ni latence ni chiffrement demandés', () => {
+  const RTMP = { ...SRT, protocol: 'rtmp', port_min: 1935, port_max: 1938 };
+  const src = { ...okSource, port: '1935', latency_ms: '', passphrase: 'cle-de-flux-0123456789' };
+  assert.deepEqual(validateSource(src, { creating: true, protocol: RTMP }), {});
+  for (const passphrase of ['', 'courte', 'clé-accentuée-012345', 'cle/avec/barres/0123']) {
+    assert.deepEqual(Object.keys(validateSource({ ...src, passphrase }, { creating: true, protocol: RTMP })), ['passphrase']);
+  }
+  assert.deepEqual(validateSource({ ...src, passphrase: '' }, { creating: false, protocol: RTMP }), {});
+  assert.ok(validateSource({ ...src, port: '9000' }, { creating: true, protocol: RTMP }).port);
+});

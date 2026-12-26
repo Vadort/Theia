@@ -189,7 +189,7 @@ Le détail de chaque brique est dans [workflows.md](workflows.md).
   configuration** avant d'enregistrer, démarrer / arrêter / redémarrer l'écoute. Toute action qui couperait une réception
   demande une confirmation. La phrase secrète n'est jamais réaffichée.
 
-Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt).
+Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt-et-rtmp).
 
 ### Stockage
 

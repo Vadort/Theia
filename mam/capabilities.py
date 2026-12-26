@@ -24,7 +24,7 @@ CATALOG: tuple[Capability, ...] = (
     Capability("ingest.view", "Voir", "page Ingest : sources, enregistrements, adresse de connexion, suivi", "Ingest", "tool"),
     Capability("ingest.manage", "Gérer", "créer, modifier, tester, redémarrer et supprimer des sources ; relancer un "
                "enregistrement", "Ingest", "tool"),
-    Capability("ingest.record", "Enregistrer (REC / STOP)", "démarrer, arrêter et planifier l'enregistrement d'une source SRT "
+    Capability("ingest.record", "Enregistrer (REC / STOP)", "démarrer, arrêter et planifier l'enregistrement d'une source "
                "(droit de dépôt sur le dossier de destination aussi requis)", "Ingest", "tool"),
     Capability("mxl.view", "Voir", "page MXL : état du domaine, flux, aperçu en direct", "MXL", "tool"),
     Capability("mxl.manage", "Gérer", "domaine par défaut, démarrer et arrêter des enregistrements MXL", "MXL", "tool"),

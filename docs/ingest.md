@@ -6,7 +6,7 @@ Comment les médias entrent dans Theia et en sortent.
 
 | Je veux… | Section |
 |---|---|
-| recevoir un direct en SRT | [Ingest de flux SRT](#ingest-de-flux-srt) |
+| recevoir un direct en SRT ou RTMP | [Ingest de flux SRT et RTMP](#ingest-de-flux-srt-et-rtmp) |
 | enregistrer un flux MXL du même serveur | [Ingest MXL](#ingest-mxl-media-exchange-layer--bêta) |
 | indexer les fichiers d'un NAS | [Stockages SMB/NFS](#stockages-smbnfs) et [Surveillance](#surveillance-watch-folder) |
 | livrer un média au playout (PAD) | [Send to](#send-to-envoi-vers-le-playout) |
@@ -16,9 +16,9 @@ Comment les médias entrent dans Theia et en sortent.
 Une **place FFmpeg**, dans cette page, est l'une des places de la limite globale de conteneurs de traitement
 (`FFMPEG_MAX_CONTAINERS`).
 
-## Ingest de flux SRT
+## Ingest de flux SRT et RTMP
 
-Le menu **Ingest** reçoit des directs en **SRT** et les enregistre dans la médiathèque. Pendant la réception, un proxy en
+Le menu **Ingest** reçoit des directs en **SRT** ou en **RTMP** et les enregistre dans la médiathèque. Pendant la réception, un proxy en
 cours de création se regarde dans le navigateur.
 
 ```
@@ -94,20 +94,35 @@ créneau ou de la supprimer ; les médias déjà enregistrés sont conservés.
 journalisée, mais elle est stockée en clair dans PostgreSQL, car le service doit la donner à SRT : **protéger la base et ses
 sauvegardes**.
 
+### RTMP
+
+Pour les émetteurs qui ne parlent pas SRT : OBS, vMix, drones, applications de téléphone. REC, STOP, planification, direct et
+enregistrement sans réencodage sont les mêmes qu'en SRT.
+
+| À saisir dans l'émetteur | Valeur |
+|---|---|
+| Serveur | l'adresse affichée sur la source, par exemple `rtmp://IP_DU_SERVEUR/live` |
+| Clé de stream | la clé de la source (bouton « Générer ») ; elle n'est plus affichée ensuite |
+
+- ⚠ **RTMP n'est pas chiffré** : la clé et les images circulent en clair. Réseau interne ou VPN seulement ; sinon, SRT.
+- La clé est vérifiée **avant toute image**. Une mauvaise clé est refusée, et la source l'indique.
+- Un seul émetteur par source ; un second est refusé sans gêner le premier. Sans données pendant 15 s, le flux est terminé.
+- Vidéo H.264 et son AAC. RTMPS n'est pas pris en charge.
+
 ### Réseau et adresse de l'émetteur
 
 L'adresse affichée est, dans l'ordre : `INGEST_PUBLIC_HOST`, l'IP de `INGEST_BIND` si elle est précise, sinon l'hôte par lequel
 l'interface est ouverte. En Swarm, renseigner `INGEST_PUBLIC_HOST` avec l'IP du nœud média.
 
-| Installation | Ports UDP |
-|---|---|
-| Compose | `INGEST_PORT_MIN` à `INGEST_PORT_MAX`, publiés sur `INGEST_BIND` (`127.0.0.1` par défaut : local uniquement) |
-| Docker Swarm | 9000 à 9003, sur le nœud média |
+| Installation | SRT (UDP) | RTMP (TCP) |
+|---|---|---|
+| Compose | `INGEST_PORT_MIN` à `INGEST_PORT_MAX`, publiés sur `INGEST_BIND` (`127.0.0.1` par défaut : local uniquement) | `INGEST_RTMP_PORT_MIN` à `INGEST_RTMP_PORT_MAX` (1935 à 1938), même adresse |
+| Docker Swarm | 9000 à 9003, sur le nœud média | 1935 à 1938, sur le nœud média |
 
 Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports au pare-feu. Ne pas les exposer sur
 Internet sans filtrer les adresses sources.
 
-**Limites d'une source** : latence de 20 à 8 000 ms ; durée maximale `INGEST_MAX_DURATION_SECONDS` (12 h) ; taille facultative
+**Limites d'une source** : latence de 20 à 8 000 ms (SRT) ; durée maximale `INGEST_MAX_DURATION_SECONDS` (12 h) ; taille facultative
 (`INGEST_MAX_BYTES`) ; arrêt sous `INGEST_MIN_FREE_BYTES` d'espace libre. **Tester la configuration** vérifie tout cela sans rien enregistrer.
 
 ### Émettre un flux de test
@@ -143,7 +158,7 @@ API : /ingest/recordings/<enr>/live/index.m3u8 ──▶ lecteur du navigateur
 - **Silence de l'émetteur** : le job s'arrête après `LIVE_PROXY_IDLE_SECONDS` (20 s) sans données ; ce qui est publié reste
   lisible.
 - **Navigateurs** : Chrome, Edge, Firefox, Safari macOS, Safari iOS à partir de 17.1.
-- **Limites** : SRT seulement. Un MXF en cours d'écriture n'est pas pris en charge. `LIVE_PROXY_ENABLED=false` désactive la
+- **Limites** : SRT et RTMP. Un MXF en cours d'écriture n'est pas pris en charge. `LIVE_PROXY_ENABLED=false` désactive la
   fonction.
 
 ### API et code
@@ -157,8 +172,8 @@ API : /ingest/recordings/<enr>/live/index.m3u8 ──▶ lecteur du navigateur
 | `GET /ingest/schedules`, `POST`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/skip` | planifications (62 jours au plus par lecture ; dates avec fuseau) |
 
 Un seul service `ingest`, indépendant des workers de transcodage. Un protocole est un connecteur de `mam/ingest/connectors.py` ;
-`srt.py` est le premier. Autres fichiers : `gate.py` (REC), `schedule.py`, `mam/live.py`. Tests : `test_ingest_api.py`,
-`test_ingest_recorder.py`, `test_live_proxy.py`.
+`srt.py` et `rtmp.py` en sont deux (`rtmp_server.py` reçoit le flux RTMP). Autres fichiers : `gate.py` (REC), `schedule.py`, `mam/live.py`. Tests : `test_ingest_api.py`,
+`test_ingest_rtmp.py`, `test_ingest_recorder.py`, `test_live_proxy.py`.
 
 ## Ingest MXL (Media eXchange Layer) — bêta
 

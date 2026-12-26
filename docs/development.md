@@ -27,6 +27,7 @@ mam/
   cli.py             # commandes d'administration (create-user)
   ingest/connectors.py # interface commune des connecteurs d'ingest et registre
   ingest/srt.py      # connecteur SRT (écoute, chiffrement, diagnostic)
+  ingest/rtmp.py     # connecteur RTMP ; récepteur : ingest/rtmp_server.py
   ingest/recorder.py # service ingest : réception, enregistrement, finalisation sans doublon
   pivot.py           # format pivot
   workflows/         # moteur de workflows : graphe, briques, travaux média

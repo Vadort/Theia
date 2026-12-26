@@ -85,7 +85,7 @@ def test_service_online_from_heartbeat(world):
     ({"config": {"port": 9000, "passphrase": SECRET, "latency_ms": 5}}, "latency_ms"),
     ({"config": {"port": 9000, "passphrase": SECRET, "latency_ms": 9000}}, "latency_ms"),
     ({"config": {"port": 9000, "passphrase": SECRET, "key_length": 20}}, "key_length"),
-    ({"protocol": "rtmp"}, "protocol"),                                           # connecteur inexistant
+    ({"protocol": "rist"}, "protocol"),                                           # connecteur inexistant
     ({"name": "   "}, "name"),
     ({"name": "a\x00b"}, "name"),
     ({"folder_id": str(uuid.uuid4())}, "folder_id"),
@@ -434,3 +434,24 @@ def test_schedule_moved_to_another_source_and_conflict(world):
     assert moved.status_code == 200 and moved.json()["source_id"] == b and moved.json()["pre_roll_seconds"] == 60
     clash = client.put(f"/ingest/schedules/{x['id']}", headers=admin, json=_slot(b, t0 + timedelta(hours=2, minutes=10)))
     assert clash.status_code == 409 and "Occupé" in clash.json()["detail"][0]["msg"]
+
+
+def test_rtmp_source_key_hidden_and_listed_with_srt(world, caplog):
+    client, _, _, folders, login = world
+    h, key = login("admin"), "cle-de-flux-0123456789"
+    with caplog.at_level(logging.INFO):
+        r = client.post("/ingest/sources", headers=h, json=body(folders["direct"], name="Drone", protocol="rtmp", config={"port": 1935, "passphrase": key}))
+    assert r.status_code == 201, r.text
+    src = r.json()
+    assert src["transport"] == "tcp" and src["address"].endswith("/live") and src["rec_supported"] is True and src["secret_set"] is True
+    assert key not in r.text and key not in caplog.text
+    assert client.post("/ingest/sources", headers=h, json=body(folders["direct"])).status_code == 201
+    names = lambda p: {s["name"] for s in client.get(f"/ingest/sources?protocol={p}", headers=h).json()["items"]}  # noqa: E731
+    assert names("srt,rtmp") == {"Drone", "Plateau A"} and names("rtmp") == {"Drone"}
+    r = client.patch(f"/ingest/sources/{src['id']}", headers=h, json={"config": {"port": 1936}})          # clé conservée
+    assert r.status_code == 200 and r.json()["secret_set"] is True and r.json()["listen_port"] == 1936
+    r = client.post("/ingest/sources", headers=h, json=body(folders["direct"], name="X", protocol="rtmp", config={"port": 9001, "passphrase": key}))
+    assert r.status_code == 422 and "1935" in r.text
+    test = client.post("/ingest/sources/test", headers=h, json={"protocol": "rtmp", "folder_id": str(folders["direct"]), "config": {"port": 1935, "passphrase": key}})
+    assert test.status_code == 200 and "1935–1938" in test.text and key not in test.text
+    assert client.get("/ingest/recordings?protocol=srt,rtmp", headers=h).status_code == 200

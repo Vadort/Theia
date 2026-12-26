@@ -23,7 +23,7 @@ et des traitements FFmpeg isolés.
 </div>
 
 > **In English** — Theia is an open source Media Asset Management system for broadcast and video production: ingest
-> (upload, SRT, SMB/NFS), search, H.264 proxies, per-folder permissions, and a visual workflow engine (transcoding, QC,
+> (upload, SRT, RTMP, SMB/NFS), search, H.264 proxies, per-folder permissions, and a visual workflow engine (transcoding, QC,
 > transcription, delivery). It runs on Docker Compose or Docker Swarm. The web interface is available in English and
 > French; the documentation is in French. Issues and pull requests in English are welcome.
 
@@ -44,7 +44,7 @@ et des traitements FFmpeg isolés.
 
 **Entrées et sorties**
 
-- Ingest **SRT** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
+- Ingest **SRT** et **RTMP** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
 - Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
 - **Send to** : livraison au playout au profil PAD, avec rapport de conformité
 - SFTP, FTPS, S3 et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule
@@ -128,7 +128,7 @@ clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœ
    indexer ─── ffprobe, scans des stockages ──────┤
    transcoder ── ffmpeg-launcher ── conteneurs FFmpeg (24 au plus)
    search-sync ── PostgreSQL → Elasticsearch ─────┘
-   ingest ◀── flux SRT / MXL        storage-mounter ──▶ NAS SMB/NFS
+   ingest ◀── SRT, RTMP, MXL        storage-mounter ──▶ NAS SMB/NFS
 ```
 
 - **PostgreSQL** est la source de vérité. **Elasticsearch** n'est qu'un index, reconstructible à tout moment.
@@ -158,7 +158,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Guide utilisateur (PDF)](docs/Theia-guide-utilisateur.pdf) | les gestes de tous les jours, avec schémas |
 | [Interface web](docs/interface.md) | les écrans et les raccourcis clavier |
 | [Utilisateurs et droits](docs/access-control.md) | comptes, dossiers, groupes, annuaire, tokens |
-| [Ingest, stockages et envois](docs/ingest.md) | SRT, MXL, SMB / NFS, Send to, subclips, projets |
+| [Ingest, stockages et envois](docs/ingest.md) | SRT, RTMP, MXL, SMB / NFS, Send to, subclips, projets |
 | [Workflows](docs/workflows.md) | créer un workflow, toutes les briques |
 
 **Comprendre et développer**

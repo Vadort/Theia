@@ -54,9 +54,9 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
                            CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;
                            Swarm : dans les réglages du cluster (prioritaires sur local.env). Conservés d'une
                            exécution à l'autre ; aussi proposés au lancement (« ressources par service »).
-  --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
+  --ingest-bind ADRESSE    adresse d'écoute des ports SRT et RTMP (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
   --mos-bind ADRESSE       adresse d'écoute pour le logiciel de rédaction (MOS, 10540-10541/tcp ; défaut 127.0.0.1)
-  --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
+  --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003 ; RTMP : INGEST_RTMP_PORT_MIN et _MAX dans .env)
   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
   --no-logs                sans Loki + Alloy (logs dans Grafana, installés par défaut ; implique --no-monitoring)
   --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)

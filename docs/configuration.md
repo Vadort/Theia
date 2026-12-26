@@ -172,7 +172,8 @@ Voir [workflows.md](workflows.md#réglages).
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `INGEST_PORT_MIN`, `INGEST_PORT_MAX` | `9000`, `9003` | ports UDP d'écoute |
+| `INGEST_PORT_MIN`, `INGEST_PORT_MAX` | `9000`, `9003` | ports UDP d'écoute (SRT) |
+| `INGEST_RTMP_PORT_MIN`, `INGEST_RTMP_PORT_MAX` | `1935`, `1938` | ports TCP d'écoute (RTMP) |
 | `INGEST_BIND` | `127.0.0.1` | adresse publiée ; `0.0.0.0` pour recevoir du réseau |
 | `MOS_BIND` | `127.0.0.1` | Compose : adresse publiée pour la rédaction (MOS, ports 10540 et 10541) ; `0.0.0.0` pour recevoir du réseau |
 | `INGEST_PUBLIC_HOST` | — | adresse montrée aux émetteurs |

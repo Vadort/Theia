@@ -615,8 +615,8 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
   await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
   // Timeline des sources (remplace la vue des sources) : vide, configuration ouverte tant qu'il n'y a aucune source
-  assert(await js('document.querySelector(".ingest-timeline .itl-empty")?.textContent === "Aucune source SRT." && document.querySelector("#ingest-config").open'), 'timeline vide et configuration ouverte');
-  assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
+  assert(await js('document.querySelector(".ingest-timeline .itl-empty")?.textContent === "Aucune source." && document.querySelector("#ingest-config").open'), 'timeline vide et configuration ouverte');
+  assert(await countLabel('Nouvelle source') === 1, '« Nouvelle source » en double (en-tête et état vide)');
   // MXL : un seul parcours, la page MXL ; la page Ingest ne propose que SRT.
   assert(!(await js('Boolean(document.querySelector("#h-mxl") || document.querySelector("#new-mxl-source"))')), 'MXL encore présent sur la page Ingest');
   assert(!(await text()).includes('MXL'), 'mention de MXL sur la page Ingest');

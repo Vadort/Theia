@@ -607,7 +607,7 @@ class IngestSource(Base):
 
 
 class IngestSchedule(Base):
-    """Enregistrement planifié d'une source SRT (mam.ingest.schedule) : premier créneau, fuseau de saisie, répétition,
+    """Enregistrement planifié d'une source (mam.ingest.schedule) : premier créneau, fuseau de saisie, répétition,
     marges, titre, dossier et métadonnées du média créé. Le service d'enregistrement enregistre pendant chaque
     créneau (marges comprises) ; `skipped` : occurrences annulées une à une (ISO UTC de leur début)."""
 

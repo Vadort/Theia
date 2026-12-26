@@ -561,7 +561,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     // Ligne « maintenant » unique, sur toute la hauteur de la grille (toutes les sources), au-dessus des pistes.
     const nowLine = nowVisible ? at(h('span', { class: 'itl-now', 'aria-hidden': 'true' }),
       { left: `calc(var(--itl-label) + (100% - var(--itl-label)) * ${nowPct / 100})` }) : null;
-    const head = h('div', { class: 'itl-row itl-head' }, h('div', { class: 'itl-label' }, 'Sources SRT'),
+    const head = h('div', { class: 'itl-row itl-head' }, h('div', { class: 'itl-label' }, 'Sources'),
       h('div', { class: 'itl-track itl-ruler', 'aria-hidden': 'true' }, ticks.map((k) => at(h('span', { class: `itl-tick${k.day ? ' is-day' : ''}` }, k.label), { left: `${k.pct}%` })),
         nowVisible ? at(h('span', { class: 'itl-now-tag' }, hhmm(t)), { left: `${nowPct}%` }) : null));
     const rows = timelineRows(sources, recordings).map((row) => {
@@ -623,7 +623,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
         })());
     });
     const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source SRT.'), nowLine);
+    replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source.'), nowLine);
     drawScroll(w, t);
     if (focused) grid.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }

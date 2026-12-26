@@ -352,7 +352,7 @@ class SourceWorker(threading.Thread):
                 os.close(read_fd)
                 os.close(write_fd)
                 return 0
-            self.proc = proc = rec.process_factory(spec.args, output_fd=write_fd)
+            self.proc = proc = rec.process_factory(spec.args, output_fd=write_fd, **({"feeder": spec.feeder} if spec.feeder else {}))
         gate = RecordingGate()
         errors: deque[str] = deque(maxlen=8)
 
@@ -364,8 +364,8 @@ class SourceWorker(threading.Thread):
                         return
                     gate.feed(data)
 
-        def read_stderr():
-            for line in proc.stderr_lines():
+        def read_stderr(lines=None):
+            for line in lines or proc.stderr_lines():
                 line = mask(line.strip(), spec.secrets)
                 if not line:
                     continue
@@ -381,6 +381,8 @@ class SourceWorker(threading.Thread):
         pumper.start()
         reader = threading.Thread(target=read_stderr, daemon=True)
         reader.start()
+        if spec.feeder and hasattr(proc, "feeder_stderr_lines"):
+            threading.Thread(target=read_stderr, args=(proc.feeder_stderr_lines(),), daemon=True).start()
         threading.Thread(target=drain_stdout, daemon=True).start()
 
         connected = False
@@ -467,8 +469,10 @@ class SourceWorker(threading.Thread):
         if self.stopping.is_set():
             return 0
         if not connected and code != 0:
-            detail = mask(errors[-1], spec.secrets) if errors else f"code {code}"
-            rec.set_state(self.source_id, "error", f"écoute interrompue : {detail[:300]}")
+            detail = errors[-1] if errors else f"code {code}"
+            if spec.feeder:                        # la cause vient du récepteur ; FFmpeg ne dit que « entrée vide »
+                detail = next((hint for line in reversed(errors) if (hint := connector.diagnose(line))), detail)
+            rec.set_state(self.source_id, "error", f"écoute interrompue : {mask(detail, spec.secrets)[:300]}")
             return ERROR_BACKOFF_SECONDS
         rec.set_state(self.source_id, "listening", None)
         return 0

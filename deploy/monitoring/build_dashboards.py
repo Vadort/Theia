@@ -163,9 +163,9 @@ DESCRIPTIONS = {
     "Durée des scans (p95)": "Durée d'un scan complet d'un stockage.",
     "Logs de l'indexation et des stockages": "Avertissements et erreurs de l'indexer, de la synchronisation de la recherche et du service de montage.",
     # Ingest
-    "Enregistrements par statut": "Enregistrements des flux SRT par statut (receiving, finalizing, completed, failed), d'après la base.",
+    "Enregistrements par statut": "Enregistrements des flux SRT et RTMP par statut (receiving, finalizing, completed, failed), d'après la base.",
     "Proxys en direct par état": "Proxys de visionnage en direct par état, d'après la base.",
-    "Réceptions en cours": "Flux SRT en cours de réception par le service d'ingest.",
+    "Réceptions en cours": "Flux SRT et RTMP en cours de réception par le service d'ingest.",
     "Réceptions terminées par raison": "Fins de réception sur la dernière heure, par raison (fin du flux, limite de durée ou de taille, arrêt…).",
     "Finalisations par issue": "Envois des enregistrements vers la médiathèque sur la dernière heure (completed, retry, failed).",
     "Logs de l'ingest": "Avertissements et erreurs du service d'ingest (réception SRT et MXL, finalisation, espace disque, lectures en direct MXL).",
@@ -874,7 +874,7 @@ def indexing() -> dict:
 
 
 def ingest() -> dict:
-    b = Board("mam-ingest", "Theia — Ingest", "Enregistrements des flux SRT et MXL, proxys en direct, flux MXL du serveur, "
+    b = Board("mam-ingest", "Theia — Ingest", "Enregistrements des flux SRT, RTMP et MXL, proxys en direct, flux MXL du serveur, "
               "service d'enregistrement.")
     b.text("**Service d'ingest** : une instance sur le nœud média ; les panneaux du service (réceptions en cours, octets "
            "reçus, finalisations) se remplissent à chaque réception, ceux issus de la base (enregistrements, proxys en direct) "
@@ -889,7 +889,7 @@ def ingest() -> dict:
                desc="Âge du dernier battement de cœur (Redis) : au-delà de 60 s, le service ne reçoit plus."), 6, 5)
     b.add(stat("Réceptions en cours", [target(f'sum(mam_ingest_receiving{{{NS}}})', "en cours")], color="value"), 6, 5)
     b.add(ts("Débit reçu", [target(f'sum by (protocol) (rate(mam_ingest_received_bytes_total{{{NS}}}[5m])) * 8', "{{protocol}}")], "bps",
-             desc="Débit moyen des flux SRT, compté à la fin de chaque réception (0 entre deux réceptions).", zero=True), 12, 5)
+             desc="Débit moyen des flux SRT et RTMP, compté à la fin de chaque réception (0 entre deux réceptions).", zero=True), 12, 5)
     b.add(ts("Réceptions terminées par raison", [target(f'sum by (end_reason) (increase(mam_ingest_recordings_total{{{NS}}}[1h]))', "{{end_reason}}")],
              "short", zero=True), 12, 7)
     b.add(ts("Finalisations par issue", [target(f'sum by (outcome) (increase(mam_ingest_finalize_total{{{NS}}}[1h]))', "{{outcome}}")], "short",

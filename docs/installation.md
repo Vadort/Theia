@@ -22,7 +22,7 @@ Pour plusieurs serveurs ou pour HTTPS : [deployment.md](deployment.md).
 | Système | Linux x86-64 |
 | Docker | Engine **26** ou plus, plugin Compose **2.24.4** ou plus |
 | Machine | 4 cœurs, 8 Go de mémoire, 30 Go de disque **plus** les médias |
-| Réseau | port 8000 ouvert sur le réseau local ; ports SRT si des flux arrivent du réseau |
+| Réseau | port 8000 ouvert sur le réseau local ; ports SRT et RTMP si des flux arrivent du réseau |
 | Stockages SMB / NFS | modules noyau `cifs` et `nfs` (Ubuntu : paquet `linux-modules-extra-$(uname -r)`) |
 | Carte NVIDIA (facultative) | pilote installé : `nvidia-smi` doit répondre |
 
@@ -69,8 +69,8 @@ L'utilisation réelle est vérifiée par un essai d'encodage, d'analyse et de tr
 
 **À faire hors de Theia**
 
-- Ouvrir au pare-feu le port 8000, et les ports SRT s'ils servent. Ne jamais les exposer directement sur Internet : utiliser [HTTPS](deployment.md).
-- Pour recevoir des flux SRT du réseau : `scripts/install.sh --ingest-bind 0.0.0.0`.
+- Ouvrir au pare-feu le port 8000, et les ports SRT et RTMP s'ils servent. Ne jamais les exposer directement sur Internet : utiliser [HTTPS](deployment.md).
+- Pour recevoir des flux SRT ou RTMP du réseau : `scripts/install.sh --ingest-bind 0.0.0.0`.
 - Pour relier un logiciel de rédaction (MOS) : `scripts/install.sh --mos-bind 0.0.0.0`, puis Paramètres → Échanges.
 - Sur le NAS, autoriser l'adresse du serveur et l'utilisateur **10001**.
 - Copier le fichier `.env` en lieu sûr ([Secrets](#secrets)).
@@ -196,6 +196,7 @@ Le nom du projet Compose doit rester `mam`.
 | 8000/tcp | interface et API | réseau local, sans chiffrement |
 | 3000/tcp | Grafana | réseau local, avec mot de passe |
 | 9000-9003/udp | SRT | ce serveur seulement |
+| 1935-1938/tcp | RTMP | ce serveur seulement |
 | 9001/tcp, 9090/tcp | console MinIO, Prometheus | ce serveur seulement |
 
 Pour garder Grafana sur le serveur : `--consoles-bind 127.0.0.1`, puis `ssh -L 3000:127.0.0.1:3000 SERVEUR`.

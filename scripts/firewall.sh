@@ -8,7 +8,7 @@
 # À lancer sur CHAQUE nœud. Le rôle du nœud (manager, premier worker, worker) est déduit de ses adresses IP
 # (ou de --node). Les ports du Swarm (2377/tcp, 7946/tcp+udp, 4789/udp) ne sont ouverts qu'aux autres nœuds ;
 # SSH (22/tcp) sur les workers depuis le manager seulement ; interface (MAM_HTTP_PORT, 8000) et Grafana
-# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) sur le premier worker.
+# (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) et RTMP (1935-1938/tcp) sur le premier worker.
 # --newsroom IP (répétable) : MOS (10540-10541/tcp, conduites) sur le premier worker, ouvert à ce seul logiciel de rédaction.
 # Sans adresse, MOS reste fermé.
 # --https (production, Traefik ; automatique si scripts/install.sh --https a été choisi) : 80/tcp et 443/tcp sur le
@@ -69,7 +69,7 @@ while ! valid_ip "$MANAGER"; do
   ask MANAGER "Adresse IP du manager"
 done
 if [ ${#WORKERS[@]} -eq 0 ]; then
-  echo "Adresses IP des workers, une par ligne (le premier reçoit l'ingest SRT) ; ligne vide pour terminer."
+  echo "Adresses IP des workers, une par ligne (le premier reçoit les directs SRT et RTMP) ; ligne vide pour terminer."
   while :; do
     ask w "Worker $(( ${#WORKERS[@]} + 1 ))"
     [ -z "$w" ] && { [ ${#WORKERS[@]} -gt 0 ] && break; echo "Au moins un worker est requis." >&2; continue; }
@@ -84,7 +84,7 @@ done
 [ "$(printf '%s\n' "${WORKERS[@]}" | sort | uniq -d)" = "" ] || die "worker indiqué deux fois"
 [ ${#WORKERS[@]} -le 4 ] || die "4 workers au plus (docs/deployment.md)"
 
-if [ -z "$LAN" ]; then ask LAN "Sous-réseau autorisé pour l'interface, Grafana et SRT" "${MANAGER%.*}.0/24"; fi
+if [ -z "$LAN" ]; then ask LAN "Sous-réseau autorisé pour l'interface, Grafana, SRT et RTMP" "${MANAGER%.*}.0/24"; fi
 valid_cidr "$LAN" || die "sous-réseau invalide : $LAN (ex. 192.168.1.0/24)"
 
 # --- Rôle de ce nœud --------------------------------------------------------------------------------------------------
@@ -97,7 +97,7 @@ fi
 valid_ip "$NODE" || die "--node invalide : $NODE"
 printf '%s\n' "${ALL[@]}" | grep -qxF "$NODE" || die "--node $NODE n'est ni le manager ni un worker"
 if [ "$NODE" = "$MANAGER" ]; then ROLE="manager"
-elif [ "$NODE" = "${WORKERS[0]}" ]; then ROLE="premier worker (FFmpeg + ingest SRT)"
+elif [ "$NODE" = "${WORKERS[0]}" ]; then ROLE="premier worker (FFmpeg + ingest SRT et RTMP)"
 else ROLE="worker (FFmpeg)"; fi
 
 # Rédaction (MOS, sans chiffrement) : seulement ses adresses. Demandée si le script pose déjà des questions, sur le nœud concerné.
@@ -127,7 +127,7 @@ else
   RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
 fi
 if [ "$NODE" = "${WORKERS[0]}" ]; then
-  RULES+=("$LAN 9000:9003 udp srt-ingest")
+  RULES+=("$LAN 9000:9003 udp srt-ingest" "$LAN 1935:1938 tcp rtmp-ingest")
   for n in "${NEWSROOM[@]}"; do RULES+=("$n 10540:10541 tcp mos-redaction"); done
 fi
 

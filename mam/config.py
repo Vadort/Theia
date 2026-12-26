@@ -192,6 +192,8 @@ class Settings:
     # Ingest (service d'enregistrement) : plage de ports ouverte (UDP pour SRT), limites et espace disque
     ingest_port_min: int = field(default_factory=lambda: int(_env("INGEST_PORT_MIN", "9000")))
     ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))
+    ingest_rtmp_port_min: int = field(default_factory=lambda: int(_env("INGEST_RTMP_PORT_MIN", "1935")))
+    ingest_rtmp_port_max: int = field(default_factory=lambda: int(_env("INGEST_RTMP_PORT_MAX", "1938")))
     ingest_work_root: str = field(default_factory=lambda: _env("INGEST_WORK_ROOT", "/ingest"))
     ingest_max_duration_seconds: int = field(default_factory=lambda: int(_env("INGEST_MAX_DURATION_SECONDS", str(12 * 3600))))
     # Proxy en cours de création pour les ingests en direct (HLS fMP4 H.264) ; fin du job après
