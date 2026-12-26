@@ -35,6 +35,8 @@ def merged_services() -> dict:
             for key, value in spec.items():
                 if isinstance(value, dict) and isinstance(base.get(key), dict):
                     base[key] = {**base[key], **value}
+                elif key == "secrets":                     # Docker ajoute les secrets d'une surcouche à ceux de la pile
+                    base[key] = [*base.get(key, []), *value]
                 else:
                     base[key] = value
     return out
@@ -177,13 +179,14 @@ def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
 
 
 def test_published_ports():
-    """Commun : seuls l'ingest (UDP) et le lien MOS (TCP) publient, en mode host. Local : API (et Grafana). Prod : Traefik seul (80/443)."""
+    """Commun : seuls l'ingest (SRT en UDP, RTMP en TCP) et le lien MOS (TCP) publient, en mode host. Local : API (et Grafana). Prod : Traefik seul (80/443)."""
     for name in ("stack.yml", "stack.logs.yml", "stack.monitoring.yml"):
         for svc, spec in load(name)["services"].items():
             if svc not in ("ingest", "mos-gateway"):
                 assert "ports" not in spec, f"{name} : {svc}"
     ingest = load("stack.yml")["services"]["ingest"]["ports"]
-    assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == {(p, "udp", "host") for p in range(9000, 9004)}
+    assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == (
+        {(p, "udp", "host") for p in range(9000, 9004)} | {(p, "tcp", "host") for p in range(1935, 1939)})
     link = load("stack.yml")["services"]["mos-gateway"]["ports"]                # mode host : l'adresse de la rédaction est vérifiée
     assert {(p["published"], p["protocol"], p["mode"]) for p in link} == {(10540, "tcp", "host"), (10541, "tcp", "host")}
     assert set(load("stack.local.yml")["services"]) == {"api"}

@@ -139,7 +139,7 @@ ask_options() {
   printf '\n\033[1mRéseau et environnement\033[0m\n'
   [ "$prod" = 1 ] || printf '  ..      port de l'"'"'interface : %s\n' "$port"
   [ "$compose" = 0 ] || printf '  ..      écoute (Compose) : interface %s, Grafana %s, SRT %s ports %s, rédaction (MOS) %s\n' "$bind" "$cbind" "$ibind" "$iports" "$mosbind"
-  printf '  ..      adresse SRT annoncée aux émetteurs : %s ; environnement des logs : %s ; montages SMB/NFS : %s\n' "$pub" "$envn" "$sroot"
+  printf '  ..      adresse annoncée aux émetteurs SRT et RTMP : %s ; environnement des logs : %s ; montages SMB/NFS : %s\n' "$pub" "$envn" "$sroot"
   if confirm_soft "Modifier le réseau et l'environnement ?"; then
     if [ "$prod" = 0 ] && [ -z "$API_PORT" ]; then
       ask_val v "Port de l'interface et de l'API" "$port" ok_port "port 1 à 65535"; [ "$v" = "$port" ] || API_PORT=$v
@@ -167,7 +167,7 @@ ask_options() {
       fi
     fi
     if [ -z "$PUBLIC_HOST" ]; then
-      ask_val v "Adresse SRT annoncée aux émetteurs (IP ou nom ; auto : détection)" "$pub" ok_pub "IP, nom d'hôte ou auto"
+      ask_val v "Adresse annoncée aux émetteurs SRT et RTMP (IP ou nom ; auto : détection)" "$pub" ok_pub "IP, nom d'hôte ou auto"
       if [ "$v" = auto ]; then [ "$pub" = auto ] || PUBLIC_HOST_CLEAR=1; elif [ "$v" != "$pub" ]; then PUBLIC_HOST=$v; fi
     fi
     if [ -z "$MAM_ENV_OPT" ]; then

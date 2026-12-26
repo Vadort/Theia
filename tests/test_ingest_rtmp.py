@@ -2,6 +2,7 @@
 import io
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import threading
@@ -16,9 +17,9 @@ KEY = "cle-de-flux-0123456789"
 
 
 class Receiver:
-    def __init__(self):
+    def __init__(self, tls=None):
         self.out, self.logs = io.BytesIO(), []
-        self.server = rs.Server(0, KEY, self.out.write, self.logs.append, host="127.0.0.1")
+        self.server = rs.Server(0, KEY, self.out.write, self.logs.append, host="127.0.0.1", tls=tls)
         self.thread = threading.Thread(target=self.server.serve, daemon=True)
         self.thread.start()
 
@@ -37,8 +38,10 @@ def receiver():
 class Client:
     """Émetteur minimal ; `chunk` : taille des blocs annoncée."""
 
-    def __init__(self, port):
+    def __init__(self, port, tls=None):
         self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        if tls:
+            self.s = tls.wrap_socket(self.s, server_hostname="localhost")
 
     def hello(self):
         self.s.sendall(b"\x03" + bytes(1536))
@@ -160,14 +163,68 @@ def test_silent_sender_ends_the_stream(monkeypatch):
     assert not r.thread.is_alive() and any("muet" in x for x in r.logs)
 
 
+@pytest.fixture(scope="module")
+def cert(tmp_path_factory):
+    d = tmp_path_factory.mktemp("tls")
+    if not shutil.which("openssl"):
+        pytest.skip("openssl absent")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", str(d / "k.pem"), "-out", str(d / "c.pem"),
+                    "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+    return d / "c.pem", d / "k.pem"
+
+
+def test_rtmps_accepts_trusted_sender_and_explains_refusals(cert):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*cert)
+    r = Receiver(ctx)
+    diagnose = get_connector("rtmp").diagnose
+    try:
+        with pytest.raises(ssl.SSLCertVerificationError):
+            Client(r.server.port, ssl.create_default_context())                    # autorité inconnue de l'émetteur
+        assert wait(lambda: r.logs) and "autorité locale" in diagnose(r.logs[-1])
+        r.logs.clear()
+        clear = Client(r.server.port)
+        clear.s.sendall(b"\x03" + bytes(1536))                                     # émetteur resté en rtmp://
+        assert clear.closed() and wait(lambda: r.logs) and "rtmps://" in diagnose(r.logs[-1])
+        slow = socket.create_connection(("127.0.0.1", r.server.port))               # négociation jamais commencée
+        bad = Client(r.server.port, ssl.create_default_context(cafile=str(cert[0]))).hello()
+        bad.publish("mauvaise-cle")
+        assert bad.closed() and r.out.getvalue() == b""
+        good = Client(r.server.port, ssl.create_default_context(cafile=str(cert[0]))).hello()
+        good.publish(KEY)
+        good.msg(9, b"image" * 5000)
+        assert wait(lambda: b"image" * 5000 in r.out.getvalue())
+        slow.close()
+    finally:
+        r.close()
+
+
+def test_encrypted_sender_on_a_clear_source_is_explained(receiver):
+    with pytest.raises((ssl.SSLError, ConnectionError)):
+        Client(receiver.server.port, ssl.create_default_context())
+    assert wait(lambda: receiver.logs) and "n'est pas chiffrée" in get_connector("rtmp").diagnose(receiver.logs[-1])
+
+
+def test_connector_tls(cert, monkeypatch):
+    c = get_connector("rtmp")
+    monkeypatch.setenv("INGEST_TLS_CERT", "/absent.pem")
+    monkeypatch.setenv("INGEST_TLS_KEY", str(cert[1]))
+    assert c.tls_ready() is False
+    done = subprocess.run(c.listen_args(1935, {"tls": True}, KEY, "pipe:9").feeder, capture_output=True, text=True, timeout=10)
+    assert done.returncode == 1 and "introuvable ou illisible" in c.diagnose(done.stderr.strip())
+    monkeypatch.setenv("INGEST_TLS_CERT", str(cert[0]))
+    assert c.tls_ready() is True and "--cert" not in c.listen_args(1935, {}, KEY, "pipe:9").feeder
+    assert c.address_hint("theia.av", 1935, {"tls": True}) == "rtmps://theia.av:1935/live"
+
+
 def test_connector_settings():
     c = get_connector("rtmp")
     ok = dict(current=None, has_secret=False, ports_in_use=set())
     v = c.validate({"port": 1935, "passphrase": KEY}, **ok)
-    assert (v.listen_port, v.config, v.secret) == (1935, {}, KEY)
+    assert (v.listen_port, v.config, v.secret) == (1935, {"tls": False}, KEY)
     assert c.validate({"port": 1936}, current={}, has_secret=True, ports_in_use=set()).keep_secret
     for data, field in (({"port": 9000, "passphrase": KEY}, "port"), ({"port": "1935", "passphrase": KEY}, "port"), ({"port": 1935}, "passphrase"),
-                        ({"port": 1935, "passphrase": "courte"}, "passphrase"), ({"port": 1935, "passphrase": "a/b" * 8}, "passphrase")):
+                        ({"port": 1935, "passphrase": "courte"}, "passphrase"), ({"port": 1935, "passphrase": KEY, "tls": "oui"}, "tls"), ({"port": 1935, "passphrase": "a/b" * 8}, "passphrase")):
         with pytest.raises(ConfigError) as e:
             c.validate(data, **ok)
         assert e.value.field == field
@@ -178,7 +235,8 @@ def test_connector_settings():
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg absent")
-def test_real_sender_recorded_without_reencoding(tmp_path):
+@pytest.mark.parametrize("tls", [False, True])
+def test_real_sender_recorded_without_reencoding(tmp_path, cert, monkeypatch, tls):
     """Vrai émetteur (FFmpeg) → récepteur → même commande que l'enregistreur : images et son identiques à la source."""
     src = tmp_path / "source.flv"
     done = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25", "-f", "lavfi", "-i", "sine=r=48000", "-t", "3",
@@ -192,7 +250,9 @@ def test_real_sender_recorded_without_reencoding(tmp_path):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     out = tmp_path / "recu.ts"
-    spec = get_connector("rtmp").capture_args(port, {}, KEY, str(out), 60, None)
+    monkeypatch.setenv("INGEST_TLS_CERT", str(cert[0]))
+    monkeypatch.setenv("INGEST_TLS_KEY", str(cert[1]))
+    spec = get_connector("rtmp").capture_args(port, {"tls": tls}, KEY, str(out), 60, None)
     feeder = subprocess.Popen(spec.feeder, stdout=subprocess.PIPE)
     ff = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-y", *spec.args], stdin=feeder.stdout, stderr=subprocess.PIPE, text=True)
     feeder.stdout.close()
@@ -201,7 +261,7 @@ def test_real_sender_recorded_without_reencoding(tmp_path):
             if not s.connect_ex(("127.0.0.1", port)):
                 break
         time.sleep(0.05)
-    sent = subprocess.run(["ffmpeg", "-v", "error", "-re", "-i", str(src), "-c", "copy", "-f", "flv", f"rtmp://127.0.0.1:{port}/live/{KEY}"],
+    sent = subprocess.run(["ffmpeg", "-v", "error", "-re", "-i", str(src), "-c", "copy", "-f", "flv", *(["-ca_file", str(cert[0])] if tls else []), f"rtmp{'s' if tls else ''}://localhost:{port}/live/{KEY}"],
                           capture_output=True, text=True, timeout=30)
     assert sent.returncode == 0, sent.stderr
     assert ff.wait(10) == 0, ff.stderr.read()

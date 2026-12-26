@@ -44,7 +44,7 @@ et des traitements FFmpeg isolés.
 
 **Entrées et sorties**
 
-- Ingest **SRT** et **RTMP** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
+- Ingest **SRT** et **RTMP / RTMPS** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
 - Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
 - **Send to** : livraison au playout au profil PAD, avec rapport de conformité
 - SFTP, FTPS, S3 et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule

@@ -103,6 +103,10 @@ services:
       # Adresse publique de Theia : adresse de rappel des briques « Attendre un événement » ({hook.<nom>})
       MAM_PUBLIC_URL: "https://${MAM_HOST:?MAM_HOST}"
 
+  # RTMPS : certificat HTTPS de Theia, en plus des secrets de l'application (une surcouche ajoute les siens).
+  ingest:
+    secrets: [tls_cert, tls_key]
+
 networks:
   backend:                           # définition complète : une surcouche remplace celle de stack.yml
     name: mam-backend

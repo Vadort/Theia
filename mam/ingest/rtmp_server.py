@@ -1,6 +1,6 @@
 """Récepteur RTMP d'une source d'ingest : attend UN émetteur muni de la bonne clé, puis écrit son flux (FLV) sur la sortie standard.
 
-Lancé par le connecteur (mam.ingest.rtmp) : `python -I rtmp_server.py --port 1935 --key …` ; FFmpeg lit la sortie
+Lancé par le connecteur (mam.ingest.rtmp) : `python -I rtmp_server.py --port 1935 --key … [--cert … --cert-key …]` (RTMPS) ; FFmpeg lit la sortie
 et la recopie sans réencodage. Le mode serveur de FFmpeg n'est pas utilisé : avec une mauvaise clé il se contente d'un avertissement
 et reçoit quand même. Ici, aucune image n'est acceptée avant une clé exacte.
 
@@ -9,6 +9,7 @@ import argparse
 import hmac
 import os
 import socket
+import ssl
 import struct
 import sys
 import threading
@@ -119,9 +120,12 @@ class Connection:
         self.sock.sendall(head + bytes([0xC0 | csid]).join(parts))
 
     def handshake(self) -> None:
-        hello = self.read(1537)
-        if hello[0] != 3:
+        version = self.read(1)
+        if version[0] == 0x16:
+            raise Refused("connexion chiffrée reçue par une source sans chiffrement")
+        if version[0] != 3:
             raise Refused("ce n'est pas un émetteur RTMP")
+        hello = version + self.read(1536)
         self.sock.sendall(b"\x03" + bytes(8) + os.urandom(1528) + hello[1:])        # S0, S1, S2 (copie de C1)
         self.read(1536)
 
@@ -215,7 +219,8 @@ class Connection:
 class Server:
     """Écoute jusqu'à la fin du premier flux accepté."""
 
-    def __init__(self, port: int, key: str, output, log, host: str = "0.0.0.0"):
+    def __init__(self, port: int, key: str, output, log, host: str = "0.0.0.0", tls: ssl.SSLContext | None = None):
+        self.tls = tls
         self.key, self.output, self.log = key, output, log
         self.lock, self.done = threading.Lock(), threading.Event()
         self.owner: Connection | None = None
@@ -231,11 +236,21 @@ class Server:
             return True
 
     def handle(self, sock: socket.socket) -> None:
-        connection = Connection(sock, self.key, self.claim, self.output)
+        connection = None
         try:
+            if self.tls:                                       # négociation dans ce fil : un émetteur lent ne bloque que lui
+                sock.settimeout(AUTH_SECONDS)
+                sock = self.tls.wrap_socket(sock, server_side=True)
+            connection = Connection(sock, self.key, self.claim, self.output)
             connection.run()
         except Refused as exc:
             self.log(f"rtmp: {exc}")
+        except ssl.SSLError as exc:
+            reason = exc.reason or ""
+            if "ALERT" in reason and ("CA" in reason or "CERTIFICATE" in reason):
+                self.log("rtmp: certificat refusé par l'émetteur")
+            elif reason in ("WRONG_VERSION_NUMBER", "HTTP_REQUEST", "UNKNOWN_PROTOCOL", "PACKET_LENGTH_TOO_LONG", "RECORD_LAYER_FAILURE"):
+                self.log("rtmp: connexion sans chiffrement refusée")
         except BrokenPipeError:
             pass
         except (EOFError, OSError):
@@ -243,7 +258,7 @@ class Server:
         finally:
             sock.close()
             self.pending.release()
-            if self.owner is connection:
+            if connection is not None and self.owner is connection:
                 self.done.set()
 
     def serve(self) -> None:
@@ -265,6 +280,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--key", required=True)
+    parser.add_argument("--cert")
+    parser.add_argument("--cert-key")
     args = parser.parse_args()
 
     def output(data: bytes) -> None:
@@ -273,8 +290,16 @@ def main() -> int:
 
     def log(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
+    tls = None
+    if args.cert:
+        try:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)      # TLS 1.2 au moins
+            tls.load_cert_chain(args.cert, args.cert_key)
+        except OSError:
+            log("rtmp: certificat illisible")
+            return 1
     try:
-        server = Server(args.port, args.key, output, log)
+        server = Server(args.port, args.key, output, log, tls=tls)
     except OSError as exc:
         log(f"rtmp: écoute impossible sur le port {args.port} : {exc.strerror}")
         return 1

@@ -194,7 +194,7 @@ L'index peut être reconstruit à tout moment : [api.md](api.md).
 **Reçoit les directs [SRT, RTMP et MXL](ingest.md)** et les enregistre dans la médiathèque.
 
 - SRT : enregistré tel quel, sans réencodage. Chiffrement obligatoire.
-- RTMP : enregistré tel quel aussi. Clé de flux obligatoire, mais flux non chiffré.
+- RTMP : enregistré tel quel aussi. Clé de flux obligatoire, et chiffrement facultatif (RTMPS).
 - MXL (bêta) : flux lus en mémoire partagée sur le même serveur, encodés en H.264. Compter 4 à 8 cœurs pour du Full HD 50p.
 - S'arrête proprement à la durée maximale, à la taille maximale ou quand le disque se remplit.
 - **N'utilise pas les places FFmpeg** : une file de transcodage saturée ne gêne pas l'enregistrement.
@@ -330,7 +330,7 @@ Ces pannes ont été essayées pour de vrai : [scripts/pannes/RESULTS.md](../scr
 | 80, 443/tcp | `traefik` | interface et API en HTTPS (Swarm) |
 | 3000/tcp | Grafana | supervision (Swarm : par `traefik`) |
 | 9000-9003/udp | `ingest` | flux SRT |
-| 1935-1938/tcp | `ingest` | flux RTMP |
+| 1935-1938/tcp | `ingest` | flux RTMP et RTMPS |
 | 10540, 10541/tcp | `mos-gateway` | conduites MOS (Compose : en local par défaut) |
 | 9001/tcp | `minio` | console, en local seulement |
 

@@ -194,6 +194,9 @@ class Settings:
     ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))
     ingest_rtmp_port_min: int = field(default_factory=lambda: int(_env("INGEST_RTMP_PORT_MIN", "1935")))
     ingest_rtmp_port_max: int = field(default_factory=lambda: int(_env("INGEST_RTMP_PORT_MAX", "1938")))
+    # RTMPS : certificat (chaîne complète) et clé, PEM. Swarm en HTTPS : ceux de Traefik, donnés en secrets.
+    ingest_tls_cert: str = field(default_factory=lambda: _env("INGEST_TLS_CERT") or "/run/secrets/tls_cert")
+    ingest_tls_key: str = field(default_factory=lambda: _env("INGEST_TLS_KEY") or "/run/secrets/tls_key")
     ingest_work_root: str = field(default_factory=lambda: _env("INGEST_WORK_ROOT", "/ingest"))
     ingest_max_duration_seconds: int = field(default_factory=lambda: int(_env("INGEST_MAX_DURATION_SECONDS", str(12 * 3600))))
     # Proxy en cours de création pour les ingests en direct (HLS fMP4 H.264) ; fin du job après

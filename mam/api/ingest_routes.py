@@ -64,7 +64,7 @@ class SourceIn(BaseModel):
     max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
     max_bytes: int | None = Field(None, description="taille maximale d'un enregistrement ; absent ou 0 : aucune limite "
                                   "(sauf plafond INGEST_MAX_BYTES s'il est défini)")
-    config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase ; RTMP : port, passphrase = clé de flux)")
+    config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase ; RTMP : port, passphrase = clé de flux, tls = RTMPS)")
     storage_id: uuid.UUID | None = Field(None, description="écrire les fichiers reçus sur ce stockage SMB/NFS (en écriture)")
     storage_subdir: str | None = Field(None, max_length=200)
 
@@ -156,6 +156,7 @@ class ProtocolOut(BaseModel):
     available: bool | None = Field(None, description="réception possible dans le service d'ingest ; null : inconnu "
                                                      "(service injoignable)")
     unavailable_reason: str | None = None
+    tls: bool | None = Field(None, description="chiffrement RTMPS possible (certificat HTTPS présent) ; null : inconnu ou sans objet")
 
 
 class MxlFlowOut(BaseModel):
@@ -417,7 +418,8 @@ def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
         lo, hi = c.ports()
         out.append(ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
                                max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes or None,
-                               network=bool(c.transport), available=available, unavailable_reason=reason))
+                               network=bool(c.transport), available=available, unavailable_reason=reason,
+                               tls=(cap or {}).get("tls")))
     return out
 
 
@@ -552,6 +554,9 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
     else:
         checks.append(TestCheck(key="config", label=f"Paramètres {connector.protocol.upper()}", status="ok",
                                 message=connector.describe(cfg.config)))
+    if cfg.config.get("tls") and ingest_capabilities(queue).get(body.protocol, {}).get("tls") is False:
+        checks.append(TestCheck(key="tls", label="Certificat", status="error",
+                                message="aucun certificat HTTPS dans le service d'ingest : RTMPS demande l'installation en HTTPS (scripts/install.sh --https)"))
     if body.protocol == "mxl":
         checks += _mxl_checks(cfg.config, queue, db)
     online = service_online(queue)

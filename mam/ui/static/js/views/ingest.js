@@ -125,6 +125,7 @@ export function validateSource(v, { creating, protocol }) {
   const rtmp = protocol.protocol === 'rtmp';
   const latency = Number(v.latency_ms);
   if (!rtmp && (!Number.isInteger(latency) || latency < 20 || latency > 8000)) errors.latency_ms = 'Latence entre 20 et 8 000 ms.';
+  if (v.mode === 'rendezvous' && !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test((v.peer || '').trim())) errors.peer = 'Adresse IPv4 ou nom de l’autre équipement, sans port.';
   if (rtmp && (v.passphrase || creating)) {
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(v.passphrase)) errors.passphrase = 'Clé de flux de 16 à 64 caractères : lettres sans accent, chiffres, - et _ (bouton « Générer »).';
   } else if (v.passphrase || creating) {
@@ -157,8 +158,8 @@ export function ingestTargets(storages, currentId = null) {
 /** Protocoles de la page Ingest (MXL a sa propre page). */
 const PAGE_PROTOCOLS = 'srt,rtmp';
 /** Réglages envoyés à l'API pour une source existante : la latence et le chiffrement n'existent qu'en SRT. */
-const savedConfig = (s) => (s.protocol === 'rtmp' ? { port: s.listen_port }
-  : { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length });
+const savedConfig = (s) => (s.protocol === 'rtmp' ? { port: s.listen_port, tls: !!s.config.tls }
+  : { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length, ...(s.config.mode === 'rendezvous' ? { mode: 'rendezvous', peer: s.config.peer } : {}) });
 
 const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_seconds', 'max_bytes', 'max_minutes', 'max_gb']);
 
@@ -401,6 +402,27 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const testResult = h('div', { class: 'test-result', 'aria-live': 'polite' });
     const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, creating ? 'Créer la source' : 'Enregistrer les modifications');
     const formMsg = h('div', { 'aria-live': 'polite' });
+    // SRT : Theia attend l'émetteur, ou rendez-vous (les deux côtés s'appellent, utile derrière des pare-feu).
+    const rdv = () => !rtmp && modes.querySelector('input:checked')?.value === 'rendezvous';
+    const peer = input('peer', { type: 'text', maxlength: '253', class: 'mono', value: source?.config?.peer ?? '', placeholder: '203.0.113.10' });
+    const peerField = fld('Adresse de l’autre équipement', peer, 'Adresse IPv4 ou nom, sans port. L’autre équipement est réglé en mode « rendezvous », vers l’adresse de Theia, sur le même port.', { required: true });
+    const syncMode = () => { peerField.hidden = !rdv(); };
+    const modes = h('fieldset', { class: 'field ingest-proto' }, h('legend', { class: 'field-label' }, 'Connexion SRT'),
+      [['listener', 'Theia attend l’émetteur (cas courant ; émetteur en mode « caller »)'], ['rendezvous', 'Rendez-vous : les deux côtés s’appellent (utile quand chacun est derrière un pare-feu)']]
+        .map(([v, label]) => h('label', {}, h('input', { type: 'radio', name: 'src-mode', id: ids(`mode-${v}`), value: v, checked: (source?.config?.mode || 'listener') === v, onchange: syncMode }), ` ${label}`)),
+      peerField);
+    syncMode();
+    // RTMPS : même port, avec le certificat HTTPS de Theia. Proposé d'office quand le certificat existe.
+    const tls = h('input', { type: 'checkbox', id: ids('tls'), checked: source ? !!source.config?.tls : protocol.tls === true,
+      disabled: protocol.tls === false && !source?.config?.tls, 'aria-describedby': ids('tls-help') });
+    const clearWarning = h('p', { class: 'notice notice-warn', role: 'note' }, 'RTMP n’est pas chiffré : la clé et les images circulent en clair. À réserver au réseau interne ou à un VPN ; sinon, choisir SRT ou RTMPS.');
+    const syncTls = () => { clearWarning.hidden = tls.checked; };
+    tls.addEventListener('change', syncTls);
+    syncTls();
+    const tlsField = !rtmp ? null : h('div', {}, h('div', { class: 'field field-check' }, tls, h('label', { for: tls.id }, 'Chiffrer le flux (RTMPS)')),
+      h('p', { class: 'help', id: ids('tls-help') }, protocol.tls === false ? 'Indisponible : Theia n’a pas de certificat HTTPS sur ce serveur.'
+        : 'Utilise le certificat HTTPS de Theia, que l’émetteur doit reconnaître. Avec l’autorité locale de Theia, l’installer sur l’émetteur ; un drone ou un téléphone demande souvent un certificat reconnu.'),
+      clearWarning);
     const step = (n, title, ...content) => h('section', { class: 'wizard-step', 'aria-labelledby': `src-step-${n}` },
       h('h3', { id: `src-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
     // Protocole : choisi à la création seulement ; les champs communs déjà remplis sont gardés.
@@ -408,19 +430,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
       protos.map((p) => h('label', {}, h('input', { type: 'radio', name: 'src-protocol', value: p.protocol, id: ids(`proto-${p.protocol}`), checked: p === protocol,
         onchange: () => { openForm(null, { proto: p.protocol, keep: { name: name.value, folder: folder.value, storage: storageSel.value, subdir: subdir.value, enabled: enabled.checked } });
           document.getElementById(ids(`proto-${p.protocol}`))?.focus(); } }),
-      ` ${p.label} — `, p.protocol === 'rtmp' ? 'OBS, vMix, drones, téléphones ; non chiffré' : 'encodeurs et régies ; chiffré, conseillé')));
+      ` ${p.label} — `, p.protocol === 'rtmp' ? 'OBS, vMix, drones, téléphones ; chiffrement facultatif (RTMPS)' : 'encodeurs et régies ; chiffré, conseillé')));
     const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-src-form' },
       h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source' : `Modifier « ${source.name} »`),
       h('p', { class: 'help' }, rtmp ? 'Theia écoute sur un port TCP ; l’émetteur (OBS, vMix, drone, téléphone…) y envoie son flux avec la clé. Champs '
-        : 'Theia écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
+        : 'Theia reçoit sur un port UDP le flux chiffré d’un encodeur, d’une régie, de vMix, d’OBS… Champs ',
         h('span', { class: 'req' }, '*'), ' obligatoires.'),
       formMsg,
       step(1, 'Source', protocolChoice,
-        rtmp ? h('p', { class: 'notice notice-warn', role: 'note' }, 'RTMP n’est pas chiffré : la clé et les images circulent en clair. À réserver au réseau interne ou à un VPN ; sinon, choisir SRT.') : null,
         h('div', { class: 'form-grid' },
         fld('Nom de la source', name, 'Ex. « Plateau A » ou « Car régie » : sert aussi au titre des médias reçus.', { required: true }),
         fld(`Port ${(protocol.transport || 'udp').toUpperCase()} (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur. Premier port libre proposé.', { required: true })),
-      passSlot,
+      passSlot, rtmp ? tlsField : modes,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Démarrer l’écoute dès l’enregistrement'))),
       step(2, 'Destination de l’enregistrement', h('div', { class: 'form-grid' },
         fld('Dossier de la médiathèque', folder, 'Les vidéos reçues y apparaissent comme médias ; les droits de ce dossier s’appliquent.', { required: true }),
@@ -432,7 +453,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('p', { class: 'help' }, 'Vignette et proxy H.264 sont ensuite produits comme pour un dépôt ; un proxy provisoire permet de regarder pendant la réception.'))),
       step(3, 'Vérifier et enregistrer', advanced, h('div', { class: 'actions' }, testBtn), testResult),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(source ? `edit-${source.id}` : 'new-source') }, 'Annuler')));
-    const inputs = { name, folder_id: folder, port, latency_ms: latency, key_length: key, passphrase: pass,
+    const inputs = { name, folder_id: folder, port, latency_ms: latency, key_length: key, passphrase: pass, peer,
       max_duration_seconds: minutes, max_bytes: gb, max_minutes: minutes, max_gb: gb, storage_id: storageSel, storage_subdir: subdir };
     const clearErrors = () => {
       formMessage(formMsg, 'ok', '');
@@ -446,10 +467,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
       formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger (signalée${n > 1 ? 's' : ''} sous chaque champ).`);
       form.querySelector('[aria-invalid="true"]')?.focus();
     };
-    const values = () => ({ name: name.value, folder_id: folder.value, port: port.value, latency_ms: latency.value,
+    const values = () => ({ name: name.value, folder_id: folder.value, port: port.value, latency_ms: latency.value, mode: rdv() ? 'rendezvous' : 'listener', peer: peer.value,
       passphrase: replacingPass ? pass.value : '', max_minutes: minutes.value, max_gb: gb.value });
     const config = (v) => {
-      const c = { port: Number(port.value), ...(rtmp ? {} : { latency_ms: Number(latency.value), key_length: Number(key.value) }) };
+      const c = { port: Number(port.value), ...(rtmp ? { tls: tls.checked } : { latency_ms: Number(latency.value), key_length: Number(key.value), ...(rdv() ? { mode: 'rendezvous', peer: peer.value.trim() } : {}) }) };
       if (v.passphrase) c.passphrase = v.passphrase;
       return c;
     };
@@ -493,8 +514,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       // Toute modification autre que le nom relance l'écoute : une réception en cours serait interrompue.
       if (!creating && source.state === 'receiving') {
         const onlyName = payload.enabled === source.enabled && payload.folder_id === source.folder_id && !v.passphrase
-          && payload.config.port === source.listen_port && (rtmp || (payload.config.latency_ms === source.config.latency_ms
-          && payload.config.key_length === source.config.key_length)) && payload.max_duration_seconds === source.max_duration_seconds
+          && payload.config.port === source.listen_port && (rtmp ? payload.config.tls === !!source.config.tls : (payload.config.latency_ms === source.config.latency_ms
+          && payload.config.key_length === source.config.key_length && payload.config.mode === source.config.mode && payload.config.peer === source.config.peer)) && payload.max_duration_seconds === source.max_duration_seconds
           && (payload.max_bytes || null) === (source.max_bytes || null) && (payload.storage_id || null) === (source.storage_id || null)
           && (payload.storage_subdir || null) === (source.storage_subdir || null);
         if (!onlyName) {
@@ -620,15 +641,16 @@ export async function render({ api, state, params, main, signal, navigate }) {
     let details = null;
     if (s.address) {
       const addr = h('input', { type: 'text', readonly: true, value: s.address, id: `addr-${s.id}`, class: 'mono', 'aria-describedby': `addr-${s.id}-help` });
-      details = [h('div', { class: 'field' }, h('label', { for: addr.id }, s.protocol === 'rtmp' ? 'Adresse à saisir dans l’émetteur (OBS : « Serveur »)' : 'Adresse à saisir dans l’émetteur (mode caller)'),
+      details = [h('div', { class: 'field' }, h('label', { for: addr.id }, s.protocol === 'rtmp' ? 'Adresse à saisir dans l’émetteur (OBS : « Serveur »)'
+        : s.config.mode === 'rendezvous' ? `Adresse à saisir dans l’autre équipement, ${s.config.peer} (mode rendezvous)` : 'Adresse à saisir dans l’émetteur (mode caller)'),
         h('div', { class: 'input-row' }, addr, copyButton(addr)),
-        h('p', { class: 'help', id: `addr-${s.id}-help` }, s.protocol === 'rtmp' ? `Clé de flux ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}, à saisir à part. Flux non chiffré.`
+        h('p', { class: 'help', id: `addr-${s.id}-help` }, s.protocol === 'rtmp' ? `Clé de flux ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}, à saisir à part.`
           : `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`,
           s.address_note ? [' ', h('strong', {}, s.address_note)] : null)),
       h('dl', { class: 'meta compact' },
         h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
         s.protocol === 'rtmp' ? null : [h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`)],
-        h('dt', {}, 'Chiffrement'), h('dd', {}, s.protocol === 'rtmp' ? 'Aucun' : `AES-${s.config.key_length * 8}`),
+        h('dt', {}, 'Chiffrement'), h('dd', {}, s.protocol === 'rtmp' ? (s.config.tls ? 'RTMPS (TLS)' : 'Aucun') : `AES-${s.config.key_length * 8}`),
         h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${s.max_bytes ? formatBytes(s.max_bytes) : 'sans limite de taille'} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },

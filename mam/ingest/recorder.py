@@ -839,7 +839,7 @@ class Recorder:
         caps = {}
         for c in protocols():
             ok, why = c.availability()
-            caps[c.protocol] = {"available": ok, "reason": why}
+            caps[c.protocol] = {"available": ok, "reason": why, "tls": c.tls_ready()}
         return caps
 
     def apply_mxl_domain(self) -> None:

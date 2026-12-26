@@ -1344,7 +1344,7 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
     keys = [("Modifier les composants", "o"), ("Logs dans Grafana", "n"), ("Documentation interactive", "n"),
             ("GPU NVIDIA", "n"), ("Ingest MXL", "n"), ("Modifier le réseau", "o"), ("Port de l'interface", "70000"),
             ("Port de l'interface", "8081"), ("Adresse d'écoute de l'interface", ""), ("Adresse d'écoute de Grafana", ""),
-            ("Adresse d'écoute SRT", ""), ("logiciel de rédaction, MOS", "0.0.0.0"), ("Ports UDP SRT", "9000-9010"), ("Adresse SRT annoncée", ""),
+            ("Adresse d'écoute SRT", ""), ("logiciel de rédaction, MOS", "0.0.0.0"), ("Ports UDP SRT", "9000-9010"), ("Adresse annoncée aux émetteurs", ""),
             ("Environnement inscrit", "staging")]
     r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout

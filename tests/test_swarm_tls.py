@@ -223,3 +223,25 @@ def test_certificate_accepted_by_strict_tls_clients(repo):
     ctx = ssl.create_default_context(cafile=str(tls / "ca.pem"))
     ctx.verify_flags |= getattr(ssl, "VERIFY_X509_STRICT", 0)
     ctx.load_verify_locations(cafile=str(tls / "ca.pem"))          # chaîne chargée sans erreur
+
+
+def test_certificate_covers_the_ingest_address_for_rtmps(repo, tmp_path):
+    """Auto-signé : l'adresse donnée aux émetteurs est ajoutée (même autorité) ; certificat fourni : simple note ; valeur douteuse ignorée."""
+    root, secrets, _ = repo
+    hosts = "MAM_HOST=mam.lan GRAFANA_HOST=grafana.mam.lan MAM_SECRET_TLS_CERT=mam_tls_cert MAM_SECRET_TLS_KEY=mam_tls_key; "
+    assert sh(repo, hosts + "ensure_tls").returncode == 0
+    ca = (root / "secrets/tls/ca.pem").read_text()
+    env = root / "deploy/swarm/mam.env"
+    env.write_text("INGEST_PUBLIC_HOST=10.0.0.3\n")
+    r = sh(repo, hosts + "ensure_tls")
+    assert r.returncode == 0 and "renouvelé : 10.0.0.3 absent" in r.stdout, r.stdout + r.stderr
+    assert "IP Address:10.0.0.3" in sans(root / "secrets/tls/cert.pem") and (root / "secrets/tls/ca.pem").read_text() == ca
+    env.write_text("INGEST_PUBLIC_HOST=a b,DNS:x\n")
+    r = sh(repo, hosts + 'tls_hosts; echo "N=${#TLS_HOSTS[@]}"')
+    assert "N=2" in r.stdout, r.stdout + r.stderr
+    env.write_text("INGEST_PUBLIC_HOST=10.0.0.3\n")
+    key, cert = tmp_path / "k.pem", tmp_path / "c.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", str(key), "-out", str(cert),
+                    "-days", "90", "-subj", "/CN=mam.lan", "-addext", "subjectAltName=DNS:mam.lan,DNS:grafana.mam.lan"], check=True, capture_output=True)
+    r = sh(repo, f"tls_store {cert} {key} provided _x; MAM_HOST=mam.lan GRAFANA_HOST=grafana.mam.lan; ensure_tls")
+    assert r.returncode == 0 and "note : RTMPS" in r.stdout and "ATTENTION" not in r.stdout, r.stdout + r.stderr

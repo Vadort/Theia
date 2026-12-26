@@ -545,6 +545,10 @@ tls_hosts() {   # TLS_HOSTS : noms servis par Traefik (production.env)
   TLS_HOSTS=("$MAM_HOST"); [ -z "${GRAFANA_HOST:-}" ] || TLS_HOSTS+=("$GRAFANA_HOST")
   [ -z "${TRAEFIK_HOST:-}" ] || TLS_HOSTS+=("$TRAEFIK_HOST")
   local ip; for ip in ${MAM_HOST_IPS:+${MAM_HOST_IPS//,/ }}; do TLS_HOSTS+=("$ip"); done
+  # Adresse donnée aux émetteurs (RTMPS, sur le nœud de l'ingest) : le même certificat y sert.
+  INGEST_TLS_HOST=$(sed -n 's/^INGEST_PUBLIC_HOST=//p' "$SWARM_DIR/mam.env" 2>/dev/null | tail -1)
+  [[ "$INGEST_TLS_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || INGEST_TLS_HOST=""
+  if [ -n "$INGEST_TLS_HOST" ] && [[ " ${TLS_HOSTS[*]} " != *" $INGEST_TLS_HOST "* ]]; then TLS_HOSTS+=("$INGEST_TLS_HOST"); else INGEST_TLS_HOST=""; fi
 }
 # Durée du certificat auto-signé (jours) : 10 ans par défaut, jamais au-delà de l'autorité. Appareils Apple (Safari,
 # macOS, iOS) : 825 jours au plus, sinon refusé ; MAM_TLS_DAYS=825 dans production.env pour eux.
@@ -611,7 +615,14 @@ ensure_tls() {   # deploy prod : certificat présent, couvrant MAM_HOST / GRAFAN
   fi
   kind=$(secret_label "$cert" mam.tls); shosts=$(secret_label "$cert" mam.tls.hosts); exp=$(secret_label "$cert" mam.tls.expires)
   [ -n "$shosts" ] || { log "certificat HTTPS $cert : créé hors de ce script, non contrôlé"; return 0; }
-  for h in "${hosts[@]}"; do [[ ",$shosts," == *",$h,"* ]] || issue="$h absent du certificat ($shosts)"; done
+  for h in "${hosts[@]}"; do
+    [[ ",$shosts," == *",$h,"* ]] && continue
+    # Certificat fourni : une adresse IP privée n'y figure jamais. Sans effet sur l'interface, seul RTMPS est concerné.
+    if [ "$h" = "$INGEST_TLS_HOST" ] && [ "$kind" != self-signed ]; then
+      log "note : RTMPS demande un nom couvert par le certificat ($shosts) dans INGEST_PUBLIC_HOST ; actuel : $h"; continue
+    fi
+    issue="$h absent du certificat ($shosts)"
+  done
   if [[ "$exp" =~ ^[0-9]+$ ]] && [ "$exp" -lt $(( $(date +%s) + 30 * 86400 )) ]; then issue="expire le $(date -d "@$exp" +%F)"; fi
   # Auto-signé d'une version précédente sans identifiant d'autorité : refusé par les clients stricts, renouvelé.
   if [ "$kind" = self-signed ] && [ -s "$TLS_DIR/cert.pem" ] \

@@ -437,7 +437,7 @@ def test_schedule_moved_to_another_source_and_conflict(world):
 
 
 def test_rtmp_source_key_hidden_and_listed_with_srt(world, caplog):
-    client, _, _, folders, login = world
+    client, _, queue, folders, login = world
     h, key = login("admin"), "cle-de-flux-0123456789"
     with caplog.at_level(logging.INFO):
         r = client.post("/ingest/sources", headers=h, json=body(folders["direct"], name="Drone", protocol="rtmp", config={"port": 1935, "passphrase": key}))
@@ -455,3 +455,8 @@ def test_rtmp_source_key_hidden_and_listed_with_srt(world, caplog):
     test = client.post("/ingest/sources/test", headers=h, json={"protocol": "rtmp", "folder_id": str(folders["direct"]), "config": {"port": 1935, "passphrase": key}})
     assert test.status_code == 200 and "1935–1938" in test.text and key not in test.text
     assert client.get("/ingest/recordings?protocol=srt,rtmp", headers=h).status_code == 200
+    from mam.ingest.recorder import CAPABILITIES_KEY
+    queue.r.set(CAPABILITIES_KEY, '{"rtmp": {"available": true, "reason": null, "tls": false}}')
+    cfg = {"port": 1935, "passphrase": key, "tls": True}
+    test = client.post("/ingest/sources/test", headers=h, json={"protocol": "rtmp", "folder_id": str(folders["direct"]), "config": cfg}).json()
+    assert test["address"].startswith("rtmps://") and [c["status"] for c in test["checks"] if c["key"] == "tls"] == ["error"]

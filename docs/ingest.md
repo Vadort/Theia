@@ -94,6 +94,16 @@ créneau ou de la supprimer ; les médias déjà enregistrés sont conservés.
 journalisée, mais elle est stockée en clair dans PostgreSQL, car le service doit la donner à SRT : **protéger la base et ses
 sauvegardes**.
 
+### SRT en mode rendez-vous
+
+D'habitude Theia attend, et l'émetteur l'appelle (« caller »). En **rendez-vous**, les deux côtés s'appellent en même temps : utile quand chacun
+est derrière un pare-feu qui laisse sortir, mais pas entrer.
+
+- Sur la source : « Rendez-vous », puis l'adresse IPv4 ou le nom de l'autre équipement.
+- Sur l'autre équipement : mode `rendezvous`, l'adresse affichée par Theia, **le même port**, la même phrase secrète.
+- L'autre côté peut arriver plus tard : Theia réessaie sans fin. Une phrase secrète différente est signalée sur la source.
+- Un routeur qui change le numéro de port en sortie (NAT symétrique, réseau 4G/5G) empêche le rendez-vous : utiliser le mode habituel.
+
 ### RTMP
 
 Pour les émetteurs qui ne parlent pas SRT : OBS, vMix, drones, applications de téléphone. REC, STOP, planification, direct et
@@ -104,10 +114,23 @@ enregistrement sans réencodage sont les mêmes qu'en SRT.
 | Serveur | l'adresse affichée sur la source, par exemple `rtmp://IP_DU_SERVEUR/live` |
 | Clé de stream | la clé de la source (bouton « Générer ») ; elle n'est plus affichée ensuite |
 
-- ⚠ **RTMP n'est pas chiffré** : la clé et les images circulent en clair. Réseau interne ou VPN seulement ; sinon, SRT.
+- ⚠ **RTMP n'est pas chiffré** : la clé et les images circulent en clair. Réseau interne ou VPN seulement ; sinon, SRT ou RTMPS.
 - La clé est vérifiée **avant toute image**. Une mauvaise clé est refusée, et la source l'indique.
 - Un seul émetteur par source ; un second est refusé sans gêner le premier. Sans données pendant 15 s, le flux est terminé.
-- Vidéo H.264 et son AAC. RTMPS n'est pas pris en charge.
+- Vidéo H.264 et son AAC.
+
+**RTMPS (chiffré)** : cocher « Chiffrer le flux » sur la source. Le port ne change pas ; l'adresse devient `rtmps://…:1935/live`.
+
+- Il faut une installation en Swarm avec HTTPS : le certificat de Theia sert aussi ici. En Compose, monter un certificat et renseigner
+  `INGEST_TLS_CERT` et `INGEST_TLS_KEY`.
+- L'émetteur doit reconnaître ce certificat. Autorité locale de Theia : installer `secrets/tls/ca.pem` sur le poste d'OBS ou de vMix.
+  Un drone ou un téléphone demande souvent un certificat reconnu, et un nom (pas une IP) dans `INGEST_PUBLIC_HOST`.
+- Certificat refusé, ou émetteur resté en `rtmp://` : la source l'indique.
+
+### NDI
+
+Theia ne reçoit pas le NDI directement : la licence de son SDK impose des conditions incompatibles avec un projet Apache 2.0. Passer par **OBS**
+(greffon DistroAV) ou **vMix** : ils reçoivent la source NDI et l'envoient à Theia en SRT ou en RTMP.
 
 ### Réseau et adresse de l'émetteur
 

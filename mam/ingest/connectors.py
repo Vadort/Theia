@@ -82,6 +82,10 @@ class StreamConnector(ABC):
         """Réception possible dans ce service (outils, configuration) ? (False, raison) sinon."""
         return True, None
 
+    def tls_ready(self) -> bool | None:
+        """Certificat disponible dans ce service pour une réception chiffrée ; None : sans objet pour ce protocole."""
+        return None
+
     def describe(self, config: dict) -> str:
         """Résumé lisible de la configuration (vérification d'une source)."""
         return ", ".join(f"{k} {v}" for k, v in config.items())

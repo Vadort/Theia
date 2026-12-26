@@ -70,7 +70,7 @@ L'utilisation réelle est vérifiée par un essai d'encodage, d'analyse et de tr
 **À faire hors de Theia**
 
 - Ouvrir au pare-feu le port 8000, et les ports SRT et RTMP s'ils servent. Ne jamais les exposer directement sur Internet : utiliser [HTTPS](deployment.md).
-- Pour recevoir des flux SRT ou RTMP du réseau : `scripts/install.sh --ingest-bind 0.0.0.0`.
+- Pour recevoir des flux SRT ou RTMP du réseau : `scripts/install.sh --ingest-bind 0.0.0.0`. Autres ports : `--ingest-ports MIN-MAX` (SRT), `--set INGEST_RTMP_PORT_MIN=…` et `INGEST_RTMP_PORT_MAX` (RTMP).
 - Pour relier un logiciel de rédaction (MOS) : `scripts/install.sh --mos-bind 0.0.0.0`, puis Paramètres → Échanges.
 - Sur le NAS, autoriser l'adresse du serveur et l'utilisateur **10001**.
 - Copier le fichier `.env` en lieu sûr ([Secrets](#secrets)).
