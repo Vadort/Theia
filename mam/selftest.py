@@ -127,13 +127,16 @@ class _Run:
 
     def login(self):
         from mam.auth import hash_password
-        from mam.models import User
+        from mam.models import User, UserSession
         password = secrets.token_urlsafe(24)
         with self.sessions() as db:
             _drop_account(db)
             db.add(User(username=USERNAME, password_hash=hash_password(password), is_admin=True, is_active=True))
             db.commit()
         token = self.call("POST", "/auth/login", json={"username": USERNAME, "password": password}).json()["access_token"]
+        with self.sessions() as db:      # compte jetable : pas de double authentification à activer, même imposée à tous
+            db.execute(update(UserSession).where(UserSession.user_id.in_(select(User.id).where(User.username == USERNAME))).values(mfa_pending=False))
+            db.commit()
         self.http.headers["Authorization"] = f"Bearer {token}"
         return "compte de test connecté"
 

@@ -75,6 +75,9 @@ _UNAUTHORIZED = HTTPException(status.HTTP_401_UNAUTHORIZED, "authentification re
 # Tant que le mot de passe fixé par un administrateur n'est pas changé, seules ces routes répondent
 # (session ou token : contrôle côté API, l'interface ne fait que rediriger).
 PASSWORD_CHANGE_PATHS = frozenset({"/auth/me", "/auth/password", "/auth/logout"})
+# De même tant que la double authentification imposée n'est pas activée (mam.mfa).
+MFA_SETUP_PATHS = PASSWORD_CHANGE_PATHS | {"/auth/totp", "/auth/totp/setup", "/auth/totp/confirm"}
+MFA_SETUP_REQUIRED = "double authentification à activer avant toute autre action"
 PASSWORD_CHANGE_REQUIRED = "changement de mot de passe requis avant toute autre action"
 
 
@@ -95,6 +98,9 @@ def get_principal(request: Request, db: Annotated[Session, Depends(get_db)],
     if principal.user.must_change_password and request.url.path not in PASSWORD_CHANGE_PATHS:
         audit_event(db, "access_denied", user_id=str(principal.user.id), reason="password_change_required")
         raise HTTPException(status.HTTP_403_FORBIDDEN, PASSWORD_CHANGE_REQUIRED)
+    if principal.session is not None and principal.session.mfa_pending and request.url.path not in MFA_SETUP_PATHS:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="two_factor_required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, MFA_SETUP_REQUIRED)
     return principal
 
 

@@ -150,12 +150,12 @@ def hash_token(token: str) -> str:
 
 
 def create_session(db: Session, user: User, ttl_seconds: int, ip: str | None = None,
-                   user_agent: str | None = None) -> tuple[str, UserSession]:
+                   user_agent: str | None = None, mfa_pending: bool = False) -> tuple[str, UserSession]:
     """Crée une session ; renvoie le jeton en clair (à ne transmettre qu'une fois) et la session."""
     token = SESSION_PREFIX + secrets.token_urlsafe(32)
     now = utcnow()
     session = UserSession(user_id=user.id, token_hash=hash_token(token), expires_at=now + timedelta(seconds=ttl_seconds),
-                          last_seen_at=now, ip=ip, user_agent=(user_agent or "")[:255] or None)
+                          last_seen_at=now, ip=ip, user_agent=(user_agent or "")[:255] or None, mfa_pending=mfa_pending)
     user.last_login_at = now
     db.add(session)
     db.commit()

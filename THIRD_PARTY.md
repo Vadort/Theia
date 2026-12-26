@@ -75,6 +75,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | pycparser | 3.12 | BSD-3-Clause |
 | pydantic | 2.14.4 | MIT |
 | pydantic_core | 2.50.5 | MIT |
+| PyJWT | 2.15.1 | MIT |
 | PyNaCl | 1.6.2 | Apache-2.0 |
 | python-dateutil | 2.9.0.post0 | Apache-2.0 OR BSD-3-Clause |
 | python-dotenv | 1.2.4 | BSD-3-Clause |
@@ -84,6 +85,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | regex | 2026.12.19 | Apache-2.0 |
 | requests | 2.34.2 | Apache-2.0 |
 | s3transfer | 0.19.3 | Apache-2.0 |
+| segno | 1.6.6 | BSD-3-Clause |
 | six | 1.17.0 | MIT |
 | SQLAlchemy | 2.1.9 | MIT |
 | starlette | 1.10.0 | BSD-3-Clause |

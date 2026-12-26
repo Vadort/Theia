@@ -51,6 +51,7 @@ class LoginIn(BaseModel):
     username: str | None = Field(None, max_length=254, description="identifiant, ou adresse e-mail du compte")
     email: str | None = Field(None, max_length=254, description="ancien nom du champ : accepté comme identifiant")
     password: str = Field(max_length=1024)
+    code: str | None = Field(None, max_length=40, description="code à 6 chiffres ou code de secours, si la double authentification est active")
 
     @model_validator(mode="after")
     def _one(self):
@@ -86,7 +87,9 @@ class UserOut(BaseModel):
     last_login_at: datetime | None
     created_at: datetime
     groups: list[GroupRef] = Field(default_factory=list, description="groupes du compte (droits hérités : GET /users/{id}/access)")
-    auth_source: str = Field("local", description="origine du compte : « local » (mot de passe Theia) ou « ldap » "
+    totp_enabled: bool = Field(False, description="double authentification active")
+    auth_source: str = Field("local", description="origine du compte : « local » (mot de passe Theia), « oidc » (connexion "
+                                                  "d'entreprise) ou « ldap » "
                                                   "(synchronisé depuis l'annuaire AD/LDAP, mot de passe vérifié par "
                                                   "l'annuaire)")
     ldap_missing_since: datetime | None = Field(None, description="compte de l'annuaire absent de la dernière "
@@ -155,7 +158,8 @@ def _policy(password: str) -> None:
 def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db)],
           limiter: Annotated[LoginLimiter, Depends(get_login_limiter)]) -> LoginOut:
     """Ouvre une session : renvoie un jeton (`access_token`) à envoyer dans `Authorization: Bearer …`. Tentatives
-    limitées par adresse (429) ; identifiants invalides : 401 ; connexion et échecs audités."""
+    limitées par adresse (429) ; identifiants invalides : 401 ; connexion et échecs audités. Double authentification active : 401
+    avec `detail.code` = `totp_required` ; renvoyer la demande avec `code` (`totp_invalid` : code refusé)."""
     ip = client_ip(request)
     try:
         known = find_user(db, body.identifier)
@@ -182,11 +186,26 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
         limiter.failure(account, ip)
         audit_event(db, "login_failed", ip=ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "identifiants invalides")
+    from mam import mfa, secretbox
+    policy, second = mfa.get_policy(db), None
+    if mfa.asked(policy, user):
+        if not body.code:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, {"code": "totp_required", "message": "code de double authentification requis"})
+        try:
+            second = mfa.check(db, user, body.code)
+        except (secretbox.SecretKeyMissing, secretbox.SecretUnreadable) as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        if second is None:
+            db.rollback()
+            limiter.failure(account, ip)
+            audit_event(db, "login_failed", ip=ip, reason="two_factor")
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, {"code": "totp_invalid", "message": "code incorrect ou déjà utilisé"})
     limiter.success(account, ip)
     closed = close_previous_sessions(db, user)
     token, session = create_session(db, user, get_settings().session_ttl_seconds, ip,
-                                    request.headers.get("user-agent"))
-    audit_event(db, "login", user_id=str(user.id), session_id=str(session.id), ip=ip, **({"sessions_closed": closed} if closed else {}))
+                                    request.headers.get("user-agent"),
+                                    mfa_pending=mfa.required(policy, user) and not user.totp_enabled)
+    audit_event(db, "login", user_id=str(user.id), session_id=str(session.id), ip=ip, two_factor=second, **({"sessions_closed": closed} if closed else {}))
     return LoginOut(access_token=token, expires_at=session.expires_at)
 
 
@@ -203,6 +222,7 @@ def logout(principal: Annotated[Principal, Depends(get_session_principal)], db: 
 class MeOut(UserOut):
     capabilities: list[str] = Field(default_factory=list, description="droits effectifs sur les outils et les actions "
                                     "(mam.capabilities : directs et hérités des groupes ; tous pour un administrateur)")
+    two_factor_required: bool = Field(False, description="double authentification à activer avant toute autre action")
     rundowns: bool = Field(False, description="lien avec la conduite de la rédaction (MOS) activé : page Conduites proposée")
 
 
@@ -213,7 +233,8 @@ def me(principal: Annotated[Principal, Depends(get_principal)], db: Annotated[Se
     from mam import mos
     from mam.permissions import effective_capabilities
     return MeOut.model_validate(principal.user).model_copy(
-        update={"capabilities": sorted(effective_capabilities(db, principal.user)), "rundowns": bool(mos.get_config(db)["enabled"])})
+        update={"capabilities": sorted(effective_capabilities(db, principal.user)), "rundowns": bool(mos.get_config(db)["enabled"]),
+                "two_factor_required": principal.session is not None and principal.session.mfa_pending})
 
 
 @router.get("/auth/sessions", response_model=list[SessionOut])
@@ -247,6 +268,8 @@ def change_password(body: PasswordChangeIn, principal: Annotated[Principal, Depe
                     db: Annotated[Session, Depends(get_db)]) -> Response:
     """Change son mot de passe (mot de passe actuel exigé : 403 sinon). Les autres sessions sont révoquées."""
     user = db.get(User, principal.user.id)
+    if user.auth_source == "oidc":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte d'entreprise : mot de passe géré par votre fournisseur de connexion")
     if user.auth_source == "ldap":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "mot de passe géré par l'annuaire (AD/LDAP) : le changer dans "
                                                          "l'annuaire")
@@ -470,6 +493,8 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
     if body.password is not None and user.auth_source == "ldap":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte de l'annuaire (AD/LDAP) : mot de passe géré par "
                                                          "l'annuaire, pas par Theia")
+    if body.password is not None and user.auth_source == "oidc":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte d'entreprise : mot de passe géré par le fournisseur de connexion, pas par Theia")
     changes = body.model_dump(exclude_none=True, exclude={"password"})
     demoted = user.is_admin and body.is_admin is False
     for field, value in changes.items():

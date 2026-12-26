@@ -114,7 +114,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     try { body = await res.json(); } catch { /* corps non JSON */ }
     const kind = kindForStatus(res.status);
     const retryAfter = Number(res.headers.get('Retry-After')) || null;
-    if (kind === 'unauthorized' && path !== '/auth/login') {
+    if (kind === 'unauthorized' && !['/auth/login', '/auth/oidc/session'].includes(path)) {
       // Une réponse tardive portant un ancien jeton ne doit pas effacer la session ouverte depuis.
       if (usedToken && usedToken === getToken()) { clearToken(); onUnauthorized(); }
       return new ApiError(kind, res.status, DEFAULT_MESSAGES.unauthorized);
@@ -176,11 +176,25 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
   return {
     hasSession: () => Boolean(getToken()),
     clearSession: clearToken,
-    async login(username, password) {
-      const data = await request('POST', '/auth/login', { json: { username, password } });
+    /** `code` : double authentification, demandée par une erreur 401 dont info.code vaut totp_required ou totp_invalid. */
+    async login(username, password, code = null) {
+      const data = await request('POST', '/auth/login', { json: { username, password, ...(code ? { code } : {}) } });
       setToken(data.access_token);
       return data;
     },
+    /** Retour d'une connexion d'entreprise : ticket à usage unique contre une session. */
+    async loginTicket(ticket) {
+      const data = await request('POST', '/auth/oidc/session', { json: { ticket } });
+      setToken(data.access_token);
+      return data;
+    },
+    loginMethods: () => request('GET', '/auth/methods'),
+    totp: () => request('GET', '/auth/totp'),
+    startTotp: (password) => request('POST', '/auth/totp/setup', { json: { password } }),
+    confirmTotp: (code) => request('POST', '/auth/totp/confirm', { json: { code } }),
+    renewRecoveryCodes: (code) => request('POST', '/auth/totp/recovery-codes', { json: { code } }),
+    disableTotp: (password, code) => request('POST', '/auth/totp/disable', { json: { password, code } }),
+    resetTotp: (id) => request('POST', `/users/${id}/totp/reset`),
     async logout() {
       try { await request('POST', '/auth/logout'); } finally { clearToken(); }
     },
@@ -291,6 +305,10 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     saveWorkflowLoops: (body) => request('PUT', '/settings/workflow-loops', { json: body }),
     sessionsSetting: (signal) => request('GET', '/settings/sessions', { signal }),
     saveSessionsSetting: (body) => request('PUT', '/settings/sessions', { json: body }),
+    twoFactorSetting: (signal) => request('GET', '/settings/two-factor', { signal }),
+    saveTwoFactorSetting: (body) => request('PUT', '/settings/two-factor', { json: body }),
+    oidcSettings: (signal) => request('GET', '/settings/oidc', { signal }),
+    saveOidcSettings: (body) => request('PUT', '/settings/oidc', { json: body }),
     retention: (signal) => request('GET', '/settings/retention', { signal }),
     previewRetention: (query) => request('GET', '/settings/retention/preview', { query }),
     saveRetention: (body) => request('PUT', '/settings/retention', { json: body }),

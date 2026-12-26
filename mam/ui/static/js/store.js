@@ -3,8 +3,8 @@ export const state = { me: null, folders: null, search: null, media: null };
 
 export async function loadSession(api) {
   const me = await api.me();
-  // Mot de passe à changer : l'API refuse tout le reste (403), inutile de charger les dossiers.
-  const folders = me.must_change_password ? [] : await api.folders();
+  // Mot de passe à changer ou double authentification à activer : l'API refuse tout le reste (403), inutile de charger les dossiers.
+  const folders = me.must_change_password || me.two_factor_required ? [] : await api.folders();
   state.me = me;
   state.folders = folders;
   return state;

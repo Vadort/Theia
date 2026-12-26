@@ -20,6 +20,7 @@ const routes = [
   { path: '/login', load: () => import('./views/login.js'), public: true },
   { path: '/setup', load: () => import('./views/setup.js'), public: true },
   { path: '/change-password', load: () => import('./views/password-required.js') },
+  { path: '/two-factor', load: () => import('./views/two-factor-required.js') },
   { path: '/', load: () => import('./views/dashboard.js'), nav: 'dashboard' },
   { path: '/library', load: () => import('./views/library.js'), nav: 'library' },
   { path: '/assets/:id', load: () => import('./views/asset.js'), nav: 'library' },
@@ -54,6 +55,9 @@ function sessionExpired() {
   location.hash = buildHash('/login', { expired: '1', next: location.hash.slice(1) || '/' });
 }
 
+/** Compte limité à une étape imposée : mot de passe à changer, ou double authentification à activer. */
+const locked = (me) => Boolean(me.must_change_password || me.two_factor_required);
+
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
 const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', workflows: 'flow', rundowns: 'list', mxl: 'activity', storages: 'storage', folders: 'folder',
@@ -75,7 +79,7 @@ document.addEventListener('mam:jobs-counts', (e) => showJobsBadge(e.detail));
 // Pop-up « workflow ou proxy en échec » : suivi pendant toute la session, quelle que soit la page.
 let failures = null;
 function followFailures() {
-  const user = state.me && !state.me.must_change_password ? state.me.id : null;
+  const user = state.me && !locked(state.me) ? state.me.id : null;
   if (failures?.user === user) return;
   failures?.stop.abort();
   failures = user ? { user, stop: new AbortController() } : null;
@@ -84,7 +88,7 @@ function followFailures() {
 
 async function refreshJobsBadge() {
   clearTimeout(badgeTimer);
-  if (!state.me || state.me.must_change_password) return;
+  if (!state.me || locked(state.me)) return;
   try {
     const counts = await api.activeJobs();
     showJobsBadge(counts);
@@ -115,12 +119,12 @@ function renderHeader(activeNav) {
   if (!state.me) { header.hidden = true; sidebar.hidden = true; return; }
   header.hidden = false;
   sidebar.hidden = false;
-  const locked = Boolean(state.me.must_change_password);   // mot de passe à changer : seulement la déconnexion
-  const items = locked ? [] : navFor(state.me, state.folders || []);
+  const limited = locked(state.me);   // seulement la déconnexion
+  const items = limited ? [] : navFor(state.me, state.folders || []);
   const link = (item) => h('li', {}, h('a', { href: item.href, 'data-nav': item.id, 'aria-current': item.id === activeNav ? 'page' : null,
     'aria-describedby': ['jobs', 'workflows'].includes(item.id) ? `${item.id}-badge-desc` : null }, icon(NAV_ICONS[item.id]), item.label));
   const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map(link));
-  const admin = locked ? [] : accountLinks(state.me).filter((l) => l.id !== 'account');
+  const admin = limited ? [] : accountLinks(state.me).filter((l) => l.id !== 'account');
   const toggle = h('button', { type: 'button', class: 'btn btn-quiet nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
     onclick: () => {
       const open = toggle.getAttribute('aria-expanded') === 'true';
@@ -154,21 +158,21 @@ function renderHeader(activeNav) {
     const q = query.value.trim();
     navigate('/library', q ? { q } : {});
   });
-  const accountNav = locked ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
+  const accountNav = limited ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
     h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null, title: 'Mon compte' }, icon('user'), h('span', { class: 'account-label' }, 'Mon compte'))));
   append(header, [
-    locked ? null : toggle,
+    limited ? null : toggle,
     // Nom et logo dans la barre du haut sur petit écran (la barre latérale, qui les porte, y est repliée).
     h('a', { class: 'brand topbar-brand', href: '#/' }, logo({ size: 22 }), h('span', { class: 'brand-name' }, 'Theia')),
-    locked ? null : search,
+    limited ? null : search,
     h('div', { class: 'topbar-actions' },
-      !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
+      !limited && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
         'aria-current': activeNav === 'upload' ? 'page' : null }, icon('upload'), 'Déposer') : null,
       h('div', { class: 'user-box' },
         h('span', { class: 'user-email', title: state.me.email || state.me.username }, state.me.username),
         state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
         accountNav, logout))]);
-  if (!locked) refreshJobsBadge();
+  if (!limited) refreshJobsBadge();
 }
 
 /** Aide des raccourcis clavier (touche « ? »). */
@@ -216,6 +220,7 @@ async function render() {
     }
   }
   if (!route.public && state.me.must_change_password && path !== '/change-password') { navigate('/change-password'); return; }
+  if (!route.public && state.me.two_factor_required && !state.me.must_change_password && path !== '/two-factor') { navigate('/two-factor'); return; }
   renderHeader(route.public ? null : route.nav);
   const caps = [route.cap || []].flat();
   if (caps.length && !caps.some((c) => hasCap(state.me, c))) {

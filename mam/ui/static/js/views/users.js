@@ -43,9 +43,10 @@ export function userActions(user, { meId, activeAdmins, meAdmin = true }) {
   const protectedAdmin = !meAdmin && user.is_admin;   // un non-administrateur ne modifie pas un administrateur (API : 403)
   return [
     { key: 'rights', label: 'Droits…' },
-    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap' || protectedAdmin,
-      hint: protectedAdmin ? adminOnly : user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
+    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap' || user.auth_source === 'oidc' || protectedAdmin,
+      hint: protectedAdmin ? adminOnly : user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : user.auth_source === 'oidc' ? 'Compte d’entreprise : mot de passe géré par le fournisseur de connexion.' : 'Changez votre mot de passe depuis « Mon compte ».' },
     { key: 'unlock', label: 'Débloquer la connexion', disabled: !meAdmin, hint: adminOnly },
+    ...(user.totp_enabled ? [{ key: 'reset-totp', label: 'Retirer la double authentification…', disabled: self || !meAdmin, hint: meAdmin ? selfHint : adminOnly }] : []),
     { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self || protectedAdmin,
       hint: protectedAdmin ? adminOnly : selfHint },
     { key: 'toggle-admin', label: user.is_admin ? 'Retirer les droits administrateur…' : 'Nommer administrateur…', disabled: self || !meAdmin,
@@ -188,6 +189,8 @@ export async function render({ api, state, main, params = {} }) {
       h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
         u.must_change_password ? [' ', h('span', { class: 'badge badge-warn', title: 'Mot de passe initial ou réinitialisé : à changer à la prochaine connexion' }, 'Mot de passe à changer')] : null,
         u.auth_source === 'ldap' ? [' ', h('span', { class: 'badge badge-plain', title: 'Compte synchronisé depuis l’annuaire AD/LDAP : connexion avec le mot de passe de l’annuaire' }, 'Annuaire')] : null,
+        u.auth_source === 'oidc' ? [' ', h('span', { class: 'badge badge-plain', title: 'Connexion par le fournisseur d’identité de l’entreprise' }, 'Entreprise')] : null,
+        u.totp_enabled ? [' ', h('span', { class: 'badge badge-plain', title: 'Un code de téléphone est demandé à la connexion' }, 'Double authentification')] : null,
         u.ldap_missing_since ? [' ', h('span', { class: 'badge badge-warn', title: `Absent de l’annuaire depuis le ${formatDate(u.ldap_missing_since)}` }, 'Absent de l’annuaire')] : null),
       h('td', {}, u.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : 'Utilisateur'),
       h('td', {}, u.groups?.length ? groupChips(u.groups) : h('span', { class: 'help' }, 'Aucun')),
@@ -266,6 +269,13 @@ export async function render({ api, state, main, params = {} }) {
         const { was_blocked: blocked } = await api.unlockUser(u.id);
         notify('ok', blocked ? `Connexion de ${u.username} débloquée : nouvel essai possible tout de suite.` : `La connexion de ${u.username} n’était pas bloquée.`);
       } catch (err) { notify('error', err.message); }
+      return;
+    }
+    if (key === 'reset-totp') {
+      if (!await confirmDialog({ title: `Retirer la double authentification de ${u.username} ?`, confirmLabel: 'Retirer',
+        consequences: ['À faire seulement si cette personne a perdu son téléphone et ses codes de secours : vérifiez que la demande vient bien d’elle.',
+          'Ses sessions sont fermées. Son mot de passe suffira, sauf si la double authentification est obligatoire : elle devra alors la réactiver.'] })) return;
+      try { await api.resetTotp(u.id); notify('ok', `Double authentification de ${u.username} retirée.`); await load(); } catch (err) { notify('error', err.message); }
       return;
     }
     if (key === 'toggle-active') {

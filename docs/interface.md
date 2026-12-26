@@ -259,6 +259,8 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | Réglage | À quoi il sert |
 |---|---|
 | **Sessions** (administrateurs) | garder toutes les sessions d'un compte, ou fermer la précédente à chaque connexion |
+| **Double authentification** (administrateurs) | désactivée, au choix, ou obligatoire ([access-control.md](access-control.md#double-authentification)) |
+| **Compte d'entreprise** (administrateurs) | connexion OpenID Connect, désactivée par défaut ([access-control.md](access-control.md#compte-dentreprise-openid-connect)) |
 | **Suppression des jobs** | durée de conservation des jobs de workflow et des autres jobs (0 : toujours) ; les fichiers des médias restent |
 | **TAMS** | activer l'API en lecture seule, garder les segments des directs ([api.md](api.md#tams)) |
 | **Format pivot** | profil et génération automatique ([media-processing.md](media-processing.md#format-pivot)) |

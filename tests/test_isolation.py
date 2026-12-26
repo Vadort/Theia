@@ -12,7 +12,8 @@ from mam.models import Asset, AssetStatus, AuditEvent, Derivative, DerivativeKin
 from mam.permissions import create_folder
 
 PASSWORD = "mot de passe solide"
-PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/login"),
+PUBLIC_ROUTES = {("GET", "/auth/methods"), ("GET", "/auth/oidc/login"), ("GET", "/auth/oidc/callback"), ("POST", "/auth/oidc/session"),
+                 ("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/login"),
                  ("GET", "/openapi.json"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc"),
                  # configuration initiale : publique par nature, fermée (409) dès qu'un admin existe (test_account_setup.py)
                  ("GET", "/setup/status"), ("POST", "/setup"),

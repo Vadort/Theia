@@ -259,8 +259,20 @@ class User(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    # Double authentification (mam.mfa) : clé chiffrée, active depuis (None : non confirmée), dernier code servi, empreintes des
+    # codes de secours restants.
+    totp_secret: Mapped[str | None] = mapped_column(Text)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    totp_recovery: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    # Identité chez le fournisseur OpenID Connect (mam.oidc) : SHA-256 de iss + sub.
+    oidc_subject: Mapped[str | None] = mapped_column(String(64), unique=True)
     # Groupes du compte (lecture seule : l'appartenance se gère par group_members).
     groups: Mapped[list["Group"]] = relationship(secondary="group_members", viewonly=True, order_by="Group.name")
+
+    @property
+    def totp_enabled(self) -> bool:
+        return self.totp_enabled_at is not None
 
 
 @event.listens_for(User, "before_insert")
@@ -296,6 +308,8 @@ class UserSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ip: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(255))
+    # Double authentification imposée mais pas encore activée : seule cette activation est permise (mam.api.deps).
+    mfa_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     user: Mapped[User] = relationship()

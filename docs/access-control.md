@@ -63,6 +63,39 @@ La page se ferme définitivement dès qu'un administrateur existe. Theia ne cré
   choisirait son adresse.
 - Mots de passe hachés avec scrypt ; seule l'empreinte des jetons est gardée.
 
+### Double authentification
+
+**Désactivée par défaut.** Paramètres → Connexions → **Double authentification** : au choix de chacun, obligatoire pour les administrateurs, ou pour
+tous. Le changement vaut à la prochaine connexion.
+
+- Un code à 6 chiffres d'une application du téléphone (TOTP : Aegis, FreeOTP, Google ou Microsoft Authenticator…) s'ajoute au mot de passe Theia ou
+  de l'annuaire. Un code ne sert qu'une fois ; un code faux compte comme un essai raté.
+- Chacun l'active dans **Mon compte** et reçoit 10 codes de secours à usage unique. Si elle est obligatoire, rien d'autre n'est possible avant.
+- **Téléphone perdu** : un code de secours, ou un administrateur dans Utilisateurs → Actions → **Retirer la double authentification**. Plus aucun
+  administrateur : `python -m mam.cli reset-two-factor <identifiant>` sur le serveur.
+- Tokens d'API et comptes d'entreprise non concernés. La clé est chiffrée avec `MAM_SECRET_KEY` : si cette clé change, seuls les codes de secours marchent.
+
+### Compte d'entreprise (OpenID Connect)
+
+**Désactivé par défaut.** Paramètres → Connexions → **Compte d'entreprise** ajoute un bouton à la page de connexion (Keycloak, Authentik, Microsoft
+Entra ID, Google Workspace…). Le mot de passe Theia reste possible : **garder un administrateur local**.
+
+1. Chez le fournisseur, créer une application web confidentielle et y déclarer l'**adresse de retour** affichée par Theia
+   (`https://<adresse de Theia>/auth/oidc/callback`, d'après `MAM_PUBLIC_URL`).
+2. Dans Theia, saisir l'adresse du fournisseur, l'identifiant et le secret du client, puis activer. Le fournisseur est interrogé avant d'enregistrer.
+
+- **Nouveau compte** : créé à la première connexion, sans aucun droit, jamais administrateur. Décocher pour n'accepter que les comptes déjà rattachés.
+- **Compte existant de même identifiant** : refusé, sauf si le rattachement est coché. À éviter si chacun choisit son identifiant chez le fournisseur.
+  Un administrateur n'est jamais rattaché.
+- **Groupes** : un groupe du fournisseur donne un groupe Theia, revu à chaque connexion ; les ajouts faits à la main restent.
+- La double authentification est celle du fournisseur, y compris pour un compte Theia rattaché.
+- Désactiver une personne chez le fournisseur bloque ses prochaines connexions, pas une session ouverte : la désactiver aussi dans Theia pour
+  la couper tout de suite.
+- Sécurité : code d'autorisation avec PKCE, `state` et `nonce` ; signature du jeton vérifiée ; HTTPS obligatoire, certificat interne accepté.
+
+**Limites** : un seul fournisseur ; se déconnecter de Theia ne déconnecte pas du fournisseur ; essayé avec un fournisseur simulé, pas encore avec un
+fournisseur du commerce.
+
 ```bash
 TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"…"}' | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')

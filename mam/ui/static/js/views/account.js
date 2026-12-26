@@ -5,12 +5,14 @@ import { folderPath, hasCap } from '../perm.js';
 import { capabilityList } from '../capabilities.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { LOCALE } from '../i18n.js';
+import { loadTwoFactor } from '../two-factor.js';
 import { languageCard } from '../language.js';
 
 export async function render({ api, state, main, navigate }) {
   const sessions = h('section', { 'aria-labelledby': 'h-sessions' }, h('h2', { id: 'h-sessions' }, 'Sessions actives'), loadingState());
   const tokens = h('section', { 'aria-labelledby': 'h-tokens' }, h('h2', { id: 'h-tokens' }, 'Tokens d’API'), loadingState());
   const access = h('section', { 'aria-labelledby': 'h-access' }, h('h2', { id: 'h-access' }, 'Mes groupes et mes droits'), loadingState());
+  const twoFactor = h('section', { 'aria-labelledby': 'h-2fa', hidden: true });
   replace(main, pageHeader('Mon compte'),
     h('section', { 'aria-labelledby': 'h-profile' }, h('h2', { id: 'h-profile' }, 'Profil'),
       h('div', { class: 'card' }, h('dl', { class: 'meta' },
@@ -18,8 +20,8 @@ export async function render({ api, state, main, navigate }) {
         h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email || 'non renseignée'),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
-    languageCard(), access, passwordSection(api), sessions, tokens, premiereSection());
-  await Promise.all([loadAccess(api, access), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
+    languageCard(), access, state.me.auth_source === 'oidc' ? null : passwordSection(api), twoFactor, sessions, tokens, premiereSection());
+  await Promise.all([loadAccess(api, access), loadTwoFactor(api, twoFactor), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
 }
 
 async function loadAccess(api, section) {

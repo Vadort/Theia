@@ -124,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("reprobe", help="réanalyser les médias indexés sans type détecté (type générique, extension média)")
     rp.add_argument("--dry-run", action="store_true", help="lister sans rien modifier")
     sub.add_parser("setup-code", help="afficher le code d'installation demandé par la page de configuration initiale")
+    tr = sub.add_parser("reset-two-factor", help="retirer la double authentification d'un compte (téléphone perdu, plus aucun administrateur connecté)")
+    tr.add_argument("username")
     st = sub.add_parser("selftest", help="tester l'installation : dépôt d'une courte vidéo, proxy, recherche, puis suppression")
     st.add_argument("--url", default="http://127.0.0.1:8000", help="adresse de l'API (défaut : celle de ce conteneur)")
     st.add_argument("--timeout", type=int, default=600, help="attente au plus de chaque traitement, en secondes (défaut 600)")
@@ -132,6 +134,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "selftest":
         from mam.selftest import run
         return 0 if run(get_session, args.url, args.timeout) else 1
+
+    if args.command == "reset-two-factor":
+        from mam import mfa
+        from mam.api.deps import audit_event
+        from mam.auth import find_user, revoke_sessions
+        with get_session() as db:
+            user = find_user(db, args.username)
+            if user is None:
+                print("erreur : compte introuvable", file=sys.stderr)
+                return 2
+            mfa.clear(user)
+            revoke_sessions(db, user.id)
+            db.commit()
+            audit_event(db, "two_factor_reset", target_type="user", target_id=str(user.id), source="cli")
+        print("double authentification retirée, sessions fermées")
+        return 0
 
     if args.command == "setup-code":
         from mam.auth import setup_code

@@ -338,6 +338,7 @@ Ces pannes ont été essayées pour de vrai : [scripts/pannes/RESULTS.md](../scr
 |---|---|---|
 | `storage-mounter` | NAS | SMB 445, NFS 2049 |
 | `api`, `indexer` | annuaire | LDAPS 636 ou StartTLS 389 |
+| `api` | fournisseur d'identité (OpenID Connect) | HTTPS |
 | `transcoder` | destinations | SFTP, FTP(S), S3, HTTP(S) pour TAMS |
 | `workflow`, `guardian` | courriel, Matrix, API déclarées | SMTP, HTTP(S) |
 | `mos-gateway` | rédaction | MOS 10540 et 10541 |
