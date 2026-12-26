@@ -47,7 +47,7 @@ et des traitements FFmpeg isolés.
 - Ingest **SRT** et **RTMP / RTMPS** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
 - Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
 - **Send to** : livraison au playout au profil PAD, avec rapport de conformité
-- SFTP, FTPS, S3 et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule
+- SFTP, FTPS, S3, Aspera et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule
 
 **Traitements**
 
@@ -55,6 +55,7 @@ et des traitements FFmpeg isolés.
 - Chaque job FFmpeg dans son propre conteneur isolé ; carte NVIDIA utilisée si elle est là
 - **Workflows** visuels : plus de 60 briques à relier (transcodage, contrôle qualité, sonie, sous-titres, OCR, transcription,
   livraison, archivage, validation par une personne…)
+- **Fichiers maîtres** : AVC-Intra, JPEG 2000, AS-11, IMF, DCP, médias Avid ; montage depuis une EDL
 
 **Administration**
 

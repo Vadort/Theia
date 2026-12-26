@@ -164,6 +164,9 @@ revente sous forme de service hébergé.
 - **TAMS** (BBC, Apache-2.0) : schémas JSON officiels de l'API copiés sans modification dans `tests/fixtures/tams/`, avec leur licence ;
   employés par les tests seulement, absents des images.
 
+- **IBM Aspera** (`ascp`, propriétaire) : ni inclus ni téléchargé. Theia le lance comme programme séparé si l'exploitant l'a installé, avec sa propre licence.
+  Ne l'ajouter ni au dépôt ni aux images. Aspera est une marque d'IBM ; Theia n'est pas affilié à IBM.
+
 ## Mettre à jour cette liste
 
 À chaque modification de `requirements.lock`, du `Dockerfile` ou des images des fichiers Compose et Swarm :

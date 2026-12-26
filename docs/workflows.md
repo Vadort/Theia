@@ -427,18 +427,6 @@ Les serveurs **SFTP**, **FTPS**, **FTP** (en clair, à éviter) et **S3** se rè
 - Les secrets sont chiffrés et jamais réaffichés ; changer d'adresse demande de les ressaisir.
 - Une destination employée, ou qui contient des archives, ne peut pas être retirée.
 
-##### Aspera
-
-Aspera (IBM) sert à **livrer** seulement : ni archive, ni sauvegarde, ni watch folder. Son programme `ascp` est propriétaire et sous licence ; Theia ne le fournit pas.
-
-1. Installer le client IBM Aspera, avec sa licence, sur chaque nœud media.
-2. Indiquer son dossier (celui qui contient `bin/ascp`) dans `ASPERA_DIR` : `deploy/swarm/<env>.override.env` sous Swarm ; avec Compose, `.env`, et ajouter
-   `docker-compose.aspera.yml` à `COMPOSE_FILE`. Redéployer.
-3. Dans **Paramètres → Destinations**, choisir **Aspera (FASP)** : port SSH, port UDP (33001), débit maximal (100 Mbit/s par défaut).
-
-**Tester** vérifie le serveur et les identifiants ; le port UDP n'est essayé qu'au premier envoi. Un envoi coupé reprend où il en était. Avec « Échouer », un fichier déjà
-présent n'est pas remplacé, mais Aspera ne le signale pas ; « Renommer » n'est pas possible.
-
 **Archiver** envoie l'original, le vérifie, puis le retire de Theia. Le proxy, la vignette et les métadonnées restent ; le média porte une bille orange (**archivé**).
 
 | Archive | Original |
@@ -459,6 +447,18 @@ pause pendant les quelques heures de préparation.
   est le même, en plus long. Le détail du job donne les octets lus.
 - Coupe à l'image près quand chaque image est indépendante (ProRes, DNxHD, XAVC-I…). Sinon, l'extrait commence à l'image clé précédente.
 - Faire suivre par **Créer un asset**, sans quoi le fichier disparaît avec le job.
+
+##### Aspera
+
+Aspera (IBM) sert à **livrer** seulement : ni archive, ni sauvegarde, ni watch folder. Son programme `ascp` est propriétaire et sous licence ; Theia ne le fournit pas.
+
+1. Installer le client IBM Aspera, avec sa licence, sur chaque nœud media.
+2. Indiquer son dossier (celui qui contient `bin/ascp`) dans `ASPERA_DIR` : `deploy/swarm/<env>.override.env` sous Swarm ; avec Compose, `.env`, et ajouter
+   `docker-compose.aspera.yml` à `COMPOSE_FILE`. Redéployer.
+3. Dans **Paramètres → Destinations**, choisir **Aspera (FASP)** : port SSH, port UDP (33001), débit maximal (100 Mbit/s par défaut).
+
+**Tester** vérifie le serveur et les identifiants ; le port UDP n'est essayé qu'au premier envoi. Un envoi coupé reprend où il en était. Avec « Échouer », un fichier déjà
+présent n'est pas remplacé, mais Aspera ne le signale pas ; « Renommer » n'est pas possible.
 
 #### TAMS
 

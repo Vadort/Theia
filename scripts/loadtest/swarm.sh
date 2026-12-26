@@ -13,6 +13,7 @@
 #   dossier de test ; sous-dossiers et subclips supprimés au nettoyage avec le reste.
 # - --long-media N : N médias de 30 min parmi --media (un job de workflow chacun) ; --upload-span S : dépôts étalés sur S secondes.
 # - --media-mix D1,D2… : durées (s) données tour à tour aux médias qui ne sont pas longs ; remplace --media-seconds pour eux.
+# - --wf-masters (avec --workflows) : chaque format de « Fichier maître », « Assembler » et une EDL, un job à la fois.
 # - --folders N : N dossiers de test (LOADTEST et ses rubriques), médias répartis et décrits (métadonnées),
 #   recherches par métadonnées.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
@@ -32,7 +33,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --long-media) LONG=$2; shift ;; --media-mix) MIX=$2; shift ;; --upload-span) UPSPAN=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -221,7 +222,7 @@ SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --folders "$FOL
 SCEN+=(--long-media "${LONG:-0}" --upload-span "${UPSPAN:-0}")
 [ -n "${MIX:-}" ] && SCEN+=(--media-mix "$MIX")
 [ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur
-[ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}")
+[ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}" ${WF_MASTERS:+--wf-masters})
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
 LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
   python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$BASE_HOST" ${CACERT:+--cacert "$CACERT"} --srt-host "$INGEST_NODE" \

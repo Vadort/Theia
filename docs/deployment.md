@@ -220,6 +220,13 @@ récupère la version, construit les images, migre la base, remplace les service
 - **Le retour en arrière** remet aussi la base dans son ancienne structure, après une nouvelle sauvegarde. Il ne remonte que d'une
   mise à jour ; au-delà, restaurer une sauvegarde.
 
+**Libérer de la place** : chaque version laisse environ 6 Go d'images sur chaque nœud. La version en service et la précédente sont gardées.
+
+```bash
+scripts/swarm.sh clean                             # ce qui serait supprimé, sur le manager et les workers
+scripts/swarm.sh clean --apply                     # le supprimer
+```
+
 <details>
 <summary>Faire les mêmes étapes à la main</summary>
 
@@ -449,6 +456,7 @@ Pour tout effacer, sans retour possible, sur chaque nœud : supprimer les volume
 | `stack.local*.yml` | accès direct, sans HTTPS |
 | `stack.prod*.yml` | Traefik et HTTPS |
 | `stack.mxl.yml` | ingest MXL |
+| `stack.aspera.yml` | client IBM Aspera, avec `ASPERA_DIR` |
 | `node/storage-mounter.yml` | montage SMB / NFS, un par nœud |
 
 `scripts/swarm.sh render local` (ou `prod`) affiche le résultat final sans rien déployer.

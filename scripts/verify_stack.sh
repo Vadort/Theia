@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vérification du socle de bout en bout (point P0-5 du rapport de résilience).
+# Vérification du socle de bout en bout.
 #   1. migrations sur un vrai PostgreSQL jetable (tests/test_migrations.py)
 #   2. pile Compose : /ready, création d'un utilisateur, import d'une vidéo, indexation, vignette + proxy
 #   3. persistance Redis (AOF) après redémarrage

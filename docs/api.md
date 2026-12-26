@@ -248,7 +248,7 @@ ressaisir.
 | `mos` | rédactions reliées par MOS : `GET` et `PUT` |
 | `logos` (et `/{id}`, `/{id}/image`) | logos de la brique « Incrustation » : `POST` ajoute un PNG ou un JPEG (10 Mo au plus), `PATCH` renomme, `PUT …/image` remplace l'image, `DELETE` supprime ; 409 si un workflow l'emploie |
 | `workflow-loops` | protection contre les boucles de workflows |
-| `delivery-targets` (et `/{id}/test`) | destinations SFTP, FTPS, FTP, S3 et TAMS |
+| `delivery-targets` (et `/{id}/test`) | destinations SFTP, FTPS, FTP, S3, TAMS et Aspera |
 | `pad-qc` | contrôle PAD et état du GPU ; `POST pad-qc/gpu-check` refait l'essai, terminé quand `state.refresh.id` vaut l'identifiant renvoyé |
 | `naming`, `api-endpoints`, `notify-channels` | nommage, hôtes d'API, canaux de notification |
 | `alerts` (et `/test`) | alertes envoyées |

@@ -289,7 +289,7 @@ Facultatifs ; les logs sont installés par défaut. Utilisation : [observability
 |---|---|
 | Alloy, Loki | collecter et garder les logs |
 | Prometheus, Alertmanager | mesures et alertes |
-| Grafana | 12 tableaux de bord, logs et traces (port 3000) |
+| Grafana | 13 tableaux de bord, logs et traces (port 3000) |
 | Jaeger | traces des demandes |
 | cAdvisor, node-exporter, exporters | mesures des conteneurs, des serveurs et des dépendances |
 | `observability-setup` | crée les comptes de lecture, puis s'arrête |

@@ -279,8 +279,6 @@ Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [s
 |---|---|---|
 | Liste des jobs (8 clients) | 17,9 req/s, p99 1,3 s | 58,0 req/s, p99 0,27 s |
 | Indexation d'un fichier de 1 Go | 11,25 s + copie de 1 Go | 0,12 s, sans copie (ffprobe lit l'original en place) |
-| Image de l'API | 721 Mo (FFmpeg inclus) | 278 Mo (cible `runtime`, sans FFmpeg) |
-| Image des traitements FFmpeg | 721 Mo | 516 Mo (cible `media`, pilotes GPU non liés retirés) |
 
 Mesures du 2026-12-19 (10 000 médias, 8 clients) :
 
@@ -294,7 +292,7 @@ Mesures du 2026-12-19 (10 000 médias, 8 clients) :
 | Arborescence rechargée sans changement, 2 000 dossiers | 11,6 req/s, 427 Ko | 210 req/s, 0 octet (ETag, réponse 304) |
 | Taille de l'arborescence transférée (2 000 dossiers) | 427 Ko | 59 Ko (gzip) |
 
-Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
-(indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque
+Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur ; 0,45 Go), `media`
+(indexer, transcoder, ingest, jobs FFmpeg ; 4,1 Go avec Whisper et CUDA), `mounter` (storage-mounter ; 0,5 Go), et `media-mxl` avec MXL (1,4 Go). Compose choisit la cible de chaque
 service ; Swarm utilise les mêmes cibles (`scripts/swarm.sh build` : `mam-runtime`, `mam-media`, `mam-mounter`).
 Outils de mesure : `scripts/bench/`.

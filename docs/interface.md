@@ -131,7 +131,7 @@ techniques**.
 | Versions | versions de l'original, chacune téléchargeable |
 | Historique | qui a fait quoi sur le média, le plus récent d'abord |
 
-**Barre d'actions** : télécharger l'original, archiver ou restaurer (droit `assets.archive`),  déplacer, ouvrir le dernier rapport, relancer le traitement si l'indexation a
+**Barre d'actions** : télécharger l'original, archiver ou restaurer (droit `assets.archive`), déplacer, ouvrir le dernier rapport, relancer le traitement si l'indexation a
 échoué, supprimer. Le titre se renomme sur place (Échap annule).
 
 **Encadrés d'alerte**
@@ -266,7 +266,7 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | **Suppression des jobs** | durée de conservation des jobs de workflow et des autres jobs (0 : toujours) ; les fichiers des médias restent |
 | **Champs de métadonnées** | champs de la fiche : nom, type, valeurs proposées |
 | **Profils d'encodage** | réglages de la brique « Transcoder », réutilisables ([workflows.md](workflows.md)) |
-| **Conventions de nommage** | modèles de titre de la brique « Renommer selon une convention » |
+| **Conventions de nommage** | modèles de titre de la brique « Renommer (convention) » |
 | **Boucles de workflows** | arrêt des workflows qui se relancent entre eux |
 | **Logos** | images de la brique « Incrustation » |
 | **Hôtes d'API** | serveurs que la brique « Appel d'API » peut joindre |
@@ -274,7 +274,7 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | **Format pivot** | profil et génération automatique ([media-processing.md](media-processing.md#format-pivot)) |
 | **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, modèle du GPU, accélérations réellement vérifiées et bouton **Revérifier** |
 | **Variables** | valeurs fixes `{const.nom}` des workflows |
-| **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; bouton **Tester** |
+| **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; TAMS et Aspera ; bouton **Tester** |
 | **Notifications** | canaux et alertes envoyés aux administrateurs ([observability.md](observability.md#alertes)) |
 | **Sauvegardes de la base** | copies de la base et restauration ([installation.md](installation.md#sauvegarde-et-restauration)) |
 | **Intégrité des médias** (administrateurs) | fichiers abîmés, disparus ou illisibles : **Relire**, ou **Accepter** le contenu actuel |
@@ -358,7 +358,7 @@ leur première visite.
 
 **Nom et couleurs.** Le produit s'appelle Theia ; les identifiants techniques gardent `mam` (paquet Python, images, variables
 `MAM_*`, métriques). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible. Les couleurs sont des
-jetons CSS dans `css/app.css` : bleu pour les actions, orange réservé à l'identité (logo, page de connexion).
+jetons CSS dans `css/app.css` : bleu pour les actions, orange réservé à l'identité (logo).
 
 **Page de connexion.** Quatre gravures PNG à fond transparent dans `img/` (planète, Theia, orbite, étoiles ; 320 Ko en tout), animées en CSS
 seulement : Theia fait un tour en 60 secondes. Le décor reste fixe si le poste demande de réduire les animations.

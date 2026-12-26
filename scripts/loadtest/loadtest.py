@@ -62,6 +62,7 @@ P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simult
 P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
 P.add_argument("--wf-subclips", type=float, default=0.33, help="part des jobs de workflow lancés sur un subclip (0 à 1)")
 P.add_argument("--wf-drain", type=int, default=900, help="secondes laissées aux jobs de workflow en cours après la charge")
+P.add_argument("--wf-masters", action="store_true", help="fichiers maîtres, Assembler, EDL et sous-titres broadcast, un job à la fois, à côté des autres")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -958,6 +959,106 @@ def controller():
 
 
 workflow_rows, workflow_lock = [], threading.Lock()
+master_rows = []
+
+SRT = "1\n00:00:01,000 --> 00:00:03,000\nPremière ligne\n\n2\n00:00:04,000 --> 00:00:06,500\nDeuxième sous-titre\nsur deux lignes\n"
+AS11_META = {"originator": "Theia", "distributor": "Theia", "copyright_year": "2026", "contact_email": "test@example.com", "contact_phone": "0100000000"}
+
+
+def master_cases(clips: list) -> list:
+    """(nom, briques après le déclencheur, média de départ) : clips = [(id, ID court)] de médias de 10 s."""
+    first, codes = clips[0][0], [c[1] for c in clips]
+    out = [(f, [("media.master", {"format": f, **(AS11_META if f == "as11_dpp" else {})}), ("media.checksum", {"source": "last", "algo": "md5", "mode": "compute"})], first)
+           for f in ("avci100", "avci50", "as11_dpp", "avid_dnxhd120", "avid_avci100", "j2k", "imf", "dcp")]
+    out.append(("avci100 comparé", [("media.master", {"format": "avci100", "scan": "progressive"}), ("media.compare", {"mode": "visual", "ssim_min": 0.9})], first))
+    for fmt in ("prores", "dnxhr", "h264", "xdcam"):
+        out.append((f"assembler {fmt}", [("media.assemble", {"mode": "list", "assets": " ".join(codes[1:3]), "gap": 1, "format": fmt}),
+                                         ("media.qc", {"source": "last"})], first))
+    events = "".join(f"{n:03d}  AX       V     C        00:00:0{n}:00 00:00:0{n + 2}:00 01:00:0{2 * (n - 1)}:00 01:00:0{2 * n}:00\n* FROM CLIP NAME: {code}\n\n"
+                     for n, code in enumerate(codes[:3], 1))
+    return [*out, ("assembler EDL", ("edl", "TITLE: LOADTEST\nFCM: NON-DROP FRAME\n\n" + events), None), ("sous-titres STL, SCC, TTML", ("srt", SRT), None)]
+
+
+def master_load():
+    """--wf-masters : chaque format de livraison à tour de rôle, un job à la fois, sur des médias de 10 s ; tour complet, puis un autre."""
+    c = Client()
+    c.login("loadtest-admin", ADMIN_PW)
+    clips: list = []
+    while len(clips) < 3 and time.monotonic() < END and not halted() and not stopped():
+        time.sleep(5)
+        with media_lock:
+            ready = [m["asset_id"] for m in media_rows if m.get("asset_id") and m.get("index_status") == "indexed"]
+        for aid in ready:
+            if aid not in [x[0] for x in clips]:
+                st, a = c.json("GET", f"/assets/{aid}")
+                if st == 200 and 0 < float(a.get("duration_seconds") or 0) <= 12:
+                    clips.append((aid, a["code"]))
+    if len(clips) < 3:
+        log("fichiers maîtres : moins de 3 médias de 10 s, scénario écarté")
+        return
+    turn = 0
+    while time.monotonic() < END and not halted() and not stopped():
+        turn += 1
+        for name, bricks, aid in master_cases(clips):
+            if time.monotonic() > END or halted() or stopped():
+                break
+            if aid is None:                                 # l'EDL ou les sous-titres sont déposés comme un média, puis donnés au workflow
+                kind, text = bricks
+                path = os.path.join(WORK, f"loadtest-{turn}.{kind}")
+                with open(path, "w") as f:
+                    f.write(text)
+                body, ctype = multipart({"title": f"LOADTEST {kind} {turn}", "folder_id": FOLDER}, "file", path)
+                st, raw = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype, "Content-Length": str(body.length)}, timeout=120)
+                if st != 201:
+                    master_rows.append({"case": name, "status": f"dépôt refusé ({st})", "error": raw[:200].decode(errors="replace")})
+                    continue
+                up = json.loads(raw)
+                CREATED["assets"].append(up["id"])
+                save_created()
+                if kind == "edl":
+                    aid, bricks = up["id"], [("media.assemble", {"mode": "edl", "format": "prores"}), ("media.qc", {"source": "last"})]
+                else:
+                    aid, bricks = clips[0][0], [("media.subtitles", {"mode": "convert", "sub_source": "asset", "sub_asset": up["id"], "format": f}) for f in ("stl", "scc", "ttml")]
+            nodes = [_n("t", "manual", 0, 0), *(_n(f"b{i}", b, 200 * i, 0, **p) for i, (b, p) in enumerate(bricks, 1)), _n("e", "end", 200 * len(bricks) + 200, 0, outcome="success")]
+            ports = {"media.compare": ("same", "different"), "media.qc": ("pass", "fail")}
+            edges = [_e("t", "b1"), *(_e(f"b{i}", f"b{i + 1}" if i < len(bricks) else "e", port) for i, (b, _) in enumerate(bricks, 1) for port in ports.get(b, ("out",)))]
+            row = {"case": name, "turn": turn, "started": round(time.monotonic() - T0, 1)}
+            master_rows.append(row)
+            try:
+                st, wf = c.json("POST", "/workflows", {"name": f"LOADTEST {name} {turn} {secrets.token_hex(2)}", "description": "", "enabled": True,
+                                                       "graph": {"nodes": nodes, "edges": edges}})
+                if st != 201:
+                    row.update(status=f"workflow refusé ({st})", error=str(wf)[:300])
+                    continue
+                CREATED["workflows"].append(wf["id"])
+                save_created()
+                st, r = c.json("POST", f"/workflows/{wf['id']}/runs", {"asset_id": aid})
+                if st != 201:
+                    row.update(status=f"lancement refusé ({st})", error=str(r)[:300])
+                    continue
+                rid, limit = r["id"], time.monotonic() + 1500
+                while time.monotonic() < limit and not stopped():
+                    time.sleep(3)
+                    try:
+                        st, r = c.json("GET", f"/workflow-runs/{rid}")
+                    except OSError:
+                        continue
+                    if st == 200 and r["status"] in ("succeeded", "failed", "cancelled"):
+                        break
+                else:
+                    c.json("POST", f"/workflow-runs/{rid}/cancel")
+                steps = r.get("steps") or []
+                bad = next((s for s in steps if s["status"] == "failed"), None)
+                row.update(status=r.get("status"), seconds=round(time.monotonic() - T0 - row["started"], 1),
+                           message=" | ".join(str((s.get("output") or {}).get("message") or "")[:200] for s in steps if s["status"] == "succeeded"),
+                           error=(bad.get("error") or "")[:300] if bad else None)
+                for _ in range(6):
+                    if c.request("DELETE", f"/workflows/{wf['id']}")[0] in (204, 404):
+                        break
+                    time.sleep(3)
+            except OSError as exc:
+                row.update(status="réseau", error=str(exc)[:200])
+    log(f"fichiers maîtres : {len(master_rows)} job(s), {sum(r.get('status') == 'succeeded' for r in master_rows)} réussi(s), {turn} tour(s)")
 
 
 def workflow_load():
@@ -1067,6 +1168,8 @@ if A.profile == "spike" and A.spike_uploads:
     bg.append(threading.Thread(target=spike_uploads))
 if A.workflows:
     bg.append(threading.Thread(target=workflow_load))
+    if A.wf_masters:
+        bg.append(threading.Thread(target=master_load))
 if A.ingests:
     start_ingests()
     bg.append(threading.Thread(target=ingest_monitor))
@@ -1158,6 +1261,8 @@ if A.workflows:
                             "failures": dict(sorted(fails.items(), key=lambda kv: -kv[1])[:15])}
     log(f"workflows : {summary['workflows']['launched']} lancés, {by_status}, durée p50 "
         f"{summary['workflows']['duration_s']['p50']} s, p95 {summary['workflows']['duration_s']['p95']} s")
+if A.wf_masters:
+    summary["masters"] = master_rows
 with open(os.path.join(A.out, "summary.json"), "w") as f:
     json.dump(summary, f, ensure_ascii=False, indent=1)
 log(f"palier : {summary['steady']}")

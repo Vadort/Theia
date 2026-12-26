@@ -22,6 +22,8 @@
 #   scripts/swarm.sh mounter                       storage-mounter principal (Compose) sur ce nœud (manager, nœud app)
 #   scripts/swarm.sh join USER@HÔTE                rattache un worker au cluster (SSH par clé), étiquette media
 #   scripts/swarm.sh push-images USER@HÔTE         copie les images sur le worker (docker save | ssh docker load)
+#   scripts/swarm.sh clean [--apply]               anciennes images de Theia, sur ce nœud et les workers : les liste, ou les
+#                                                  supprime ; gardées : version en service et version précédente
 #   scripts/swarm.sh worker-mounter USER@HÔTE      storage-mounter secondaire sur le worker (par SSH)
 #   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes de supervision ES/PG)
 #   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
@@ -487,6 +489,33 @@ cmd_build() {
     log "pas de MAM_REGISTRY : images locales (un seul nœud, ou MAM_WORKERS pour les copier sur le worker)"
   fi
   log "OK images $MAM_IMAGE_RUNTIME $MAM_IMAGE_MEDIA $MAM_IMAGE_MOUNTER ${mxl[*]}"
+}
+
+# Anciennes images : chaque mise à jour en laisse quatre (environ 6 Go). Un conteneur arrêté (historique des services) retient
+# la sienne : il est retiré avec elle. $1 : versions gardées, séparées par des espaces ; $2 : 1 pour supprimer.
+CLEAN_SH='
+n=0
+for i in $(docker images --format "{{.Repository}}:{{.Tag}}" | grep -E "(^|/)mam-(runtime|media|media-mxl|mounter):" | sort -u); do
+  case " $KEEP " in *" ${i##*:} "*) continue ;; esac
+  docker ps --format "{{.Image}}" | grep -qxF "$i" && continue
+  n=$((n + 1)); [ "$APPLY" = 1 ] || { echo "  $i"; continue; }
+  docker ps -aq --filter "ancestor=$i" --filter status=exited --filter status=dead --filter status=created | xargs -r docker rm >/dev/null 2>&1
+  docker rmi "$i" >/dev/null 2>&1 || { echo "  $i : encore utilisée, gardée"; n=$((n - 1)); }
+done
+echo "$n image(s) ; disque : $(df -h --output=avail / | tail -n 1 | tr -d " ") libres"'
+cmd_clean() {
+  local apply=0 keep w
+  case "${1:-}" in "") ;; --apply) apply=1 ;; *) die "clean : seule option, --apply" ;; esac
+  keep=$(docker service ls --filter "label=com.docker.stack.namespace=$STACK" --format '{{.Image}}' | grep -E '(^|/)mam-' | sed 's/@.*//; s/.*://' | sort -u | tr '\n' ' ')
+  [ -n "$keep" ] || die "version en service inconnue (pile « $STACK » absente ?) : rien n'est supprimé"
+  local previous; previous=$(sed -n 's/^previous=//p' "${BACKUP_DIR:-$HOME/mam-backups}/upgrade.state" 2>/dev/null | cut -c1-7 || true)
+  [ -n "$previous" ] || previous=$(docker images --format '{{.Tag}}' --filter 'reference=*mam-runtime' | grep -vxF -e latest $(printf -- '-e %s ' $keep) | head -n 1 || true)
+  keep="$keep$previous"
+  log "versions gardées : $keep"
+  for w in "" $(workers); do
+    log "${w:-ce nœud} :"; run_on "$w" "KEEP='$keep'; APPLY=$apply; $CLEAN_SH" || log "ATTENTION nettoyage incomplet sur ${w:-ce nœud}"
+  done
+  [ "$apply" = 1 ] || log "rien n'a été supprimé : scripts/swarm.sh clean --apply"
 }
 
 cmd_secrets() {
@@ -1039,6 +1068,7 @@ case "${1:-}" in
   unlabel) shift; cmd_unlabel "$@" ;;
   join) shift; cmd_join "$@" ;;
   push-images) shift; cmd_push_images "$@" ;;
+  clean) shift; cmd_clean "$@" ;;
   worker-mounter) shift; cmd_worker_mounter "$@" ;;
   build) shift; cmd_build "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;

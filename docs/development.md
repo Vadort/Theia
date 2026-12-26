@@ -82,6 +82,8 @@ python3 scripts/i18n_extract.py --add FICHIER.tsv     # les ajouter
 
 ## Régénérer le PDF
 
+Trois PDF dans `docs/`, chacun fait depuis la page du même nom dans `docs/src/`. Exemple :
+
 ```bash
 uv run --no-project --python 3.12 --with playwright python docs/src/build_pdf.py \
   "$PWD/docs/src/Theia-services-et-cycle-de-vie.html" "$PWD/docs/Theia-services-et-cycle-de-vie.pdf"

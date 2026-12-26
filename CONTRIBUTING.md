@@ -13,7 +13,7 @@ Merci de votre intérêt ! Les contributions (signalements, documentation, code)
 python -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'
 cp .env.example .env   # puis changer tous les mots de passe
-docker compose up -d   # pile locale, voir docs/configuration.md « Lancement local »
+docker compose up -d   # pile locale, voir docs/configuration.md « Lancer en local »
 ```
 
 ## Tests
