@@ -115,6 +115,24 @@ export function applySelection(checked, ids, id, { mode, anchor }) {
   return id;
 }
 
+/**
+ * Sélection en cliquant sur les médias eux-mêmes, comme dans un explorateur de fichiers. Renvoie la nouvelle ancre.
+ * - toggle (Ctrl/Cmd + clic) : ajoute ou retire ; `current`, le média du dernier clic simple, fait partie de la sélection ;
+ * - range (Maj + clic) : la plage depuis l'ancre remplace la sélection ; `keep` (Ctrl + Maj) : elle s'y ajoute.
+ */
+export function pickSelection(checked, ids, id, { mode, anchor, current = null, keep = false }) {
+  if (!ids.includes(id)) return anchor;
+  if (mode === 'range') {
+    const from = ids.includes(anchor) ? anchor : ids.includes(current) ? current : id;
+    if (!keep) checked.clear();
+    for (const x of rangeIds(ids, from, id)) checked.add(x);
+    return from;
+  }
+  if (!checked.size && current && current !== id && ids.includes(current)) checked.add(current);
+  if (checked.has(id)) checked.delete(id); else checked.add(id);
+  return id;
+}
+
 /** Geste demandé par un clic (null : clic simple, comportement habituel de la ligne). */
 export function clickMode(e) {
   if (e.shiftKey) return 'range';

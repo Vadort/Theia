@@ -12,7 +12,7 @@ import { stateDots } from '../marks.js';
 import { projectLogo } from '../projectlogo.js';
 import { icon } from '../icons.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
-import { applySelection, clickMode, failureDetails, isSelectAll, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
+import { applySelection, clickMode, failureDetails, isSelectAll, pickSelection, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
 
 const PAGE = 100;
 
@@ -298,12 +298,15 @@ export async function render(ctx) {
         h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, stateDots(a)), h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', {}, formatDate(a.created_at)));
       attachAssetMenu(tr, () => assetMenuItems({ api, asset: a, folder: current, host: msg, navigate, me: state.me }), a);
       if (editable) {
-        tr.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });   // pas de sélection de texte
-        tr.addEventListener('click', (e) => {   // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage
+        tr.addEventListener('mousedown', (e) => { if (clickMode(e)) e.preventDefault(); });   // pas de sélection de texte
+        tr.addEventListener('click', (e) => {   // clic : ce média seul ; Ctrl/Cmd + clic : ajoute ou retire ; Maj + clic : plage, même sur le titre
           const mode = clickMode(e);
-          if (!mode || e.target.closest('a, .row-check')) return;
+          if (e.target.closest('.row-check, button') || (!mode && (e.target.closest('a') || e.pointerType === 'touch'))) return;
           e.preventDefault();
-          gesture(a.id, mode);
+          if (mode) anchor = pickSelection(selected, items.map((x) => x.id), a.id, { mode, anchor, keep: e.ctrlKey || e.metaKey });
+          else { selected.clear(); selected.add(a.id); anchor = a.id; }
+          drawSelection();
+          tr.focus({ preventScroll: true });
         });
         tr.addEventListener('keydown', (e) => {  // Espace : cocher / décocher ; Maj + Espace : plage
           if (e.key === ' ' && e.target === tr) { e.preventDefault(); gesture(a.id, e.shiftKey ? 'range' : 'toggle'); }
@@ -335,7 +338,7 @@ export async function render(ctx) {
       const all = contents.querySelector('.row-check[data-all]');
       if (all) { const st = selectionState(items.map((x) => x.id), selected); all.checked = st === 'all'; all.indeterminate = st === 'some'; }
       replace(selectionBar,
-        h('span', {}, chosen.length ? `${chosen.length} sélectionné${chosen.length > 1 ? 's' : ''}` : 'Cochez des médias, ou glissez-les sur un dossier.'),
+        h('span', {}, chosen.length ? `${chosen.length} sélectionné${chosen.length > 1 ? 's' : ''}` : 'Cliquez sur des médias (Ctrl ou Maj pour plusieurs), ou glissez-les sur un dossier.'),
         chosen.length ? [h('label', { for: sel.id }, ' Déplacer vers '), sel,
           h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targetsOk.length, onclick: () => move(chosen, sel.value) }, 'Déplacer'),
           canDelete ? h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', onclick: () => removeChosen(chosen) }, `Supprimer (${chosen.length})…`) : null,

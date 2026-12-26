@@ -305,8 +305,11 @@ Mêmes gestes dans Médias, dans un dossier et dans Utilisateurs.
 |---|---|
 | **↑** / **↓**, **Entrée**, **Échap** | dans Médias : parcourir avec l'aperçu, ouvrir la fiche, fermer l'aperçu |
 | **E** | dans Médias : replier ou déplier les dossiers |
-| Case de la ligne, **Espace**, **Ctrl + clic** (⌘ sur Mac) | coche ou décoche cet élément |
-| **Maj + clic**, **Maj + Espace** | ajoute la plage depuis le dernier élément coché ou décoché, dans l'ordre affiché |
+| **Clic** sur un média (Médias, Dossiers) | le choisit seul ; la sélection précédente est oubliée |
+| **Ctrl + clic** (⌘ sur Mac) | ajoute ou retire ce média, le premier cliqué compris |
+| **Maj + clic**, **Maj + ↑ / ↓** (Médias) | tout ce qui se trouve entre le premier cliqué et celui-ci ; avec **Ctrl** en plus : s'ajoute à la sélection |
+| Case de la ligne, **Espace** ; **Ctrl + clic** dans Utilisateurs et Groupes | coche ou décoche cet élément |
+| **Maj + clic** sur une case, **Maj + Espace** | ajoute la plage depuis le dernier élément coché ou décoché, dans l'ordre affiché |
 | **Ctrl + A** (⌘ + A) dans la liste | sélectionne tous les éléments affichés |
 | **Échap** | vide la sélection, après avoir fermé l'aperçu |
 

@@ -810,7 +810,7 @@ export const EN = {
 "Clé d’accès (access key)": "Access key",
 "Clé secrète": "Secret key",
 "Cochez au moins un jour.": "Tick at least one day.",
-"Cochez des médias, ou glissez-les sur un dossier.": "Tick media, or drag them onto a folder.",
+"Cliquez sur des médias (Ctrl ou Maj pour plusieurs), ou glissez-les sur un dossier.": "Click media (Ctrl or Shift for several), or drag them onto a folder.",
 "Coché ?": "Ticked?",
 "Code court : fr, en…": "Short code: fr, en…",
 "Code d'installation incorrect : l'afficher sur le serveur avec « python -m mam.cli setup-code ».": "Incorrect setup code: show it on the server with “python -m mam.cli setup-code”.",
