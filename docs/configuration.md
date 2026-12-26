@@ -230,6 +230,7 @@ Les valeurs par défaut conviennent presque toujours.
 | `STORAGE_POLL_SECONDS` | `10` | vérification des montages SMB/NFS |
 | `INGEST_POLL_SECONDS` | `3` | prise en compte d'un enregistrement demandé |
 | `MXL_X264_PRESET`, `MXL_X264_QUANTIZER` | `veryfast`, `20` | vitesse et qualité des enregistrements MXL |
+| `HTTPS_ROUTER_RULE` | posée par l'installation en production | rend possible **Paramètres → Connexions → HTTPS** |
 | `GRAFANA_PUBLIC_URL`, `TRAEFIK_PUBLIC_URL` | posées par l'installation | adresses des liens de **Paramètres → Outils** |
 | `GRAFANA_PORT`, `GRAFANA_IP_PORT`, `TRAEFIK_IP_PORT` | posées par l'installation | les mêmes liens quand Theia est ouvert par adresse IP |
 

@@ -47,6 +47,7 @@ from mam.api.send_routes import router as send_router
 from mam.api.workflow_routes import router as workflow_router
 from mam.api.ui_files import UiFiles
 from mam.api.saved_search_routes import router as saved_search_router
+from mam.api.https_routes import internal_router as https_internal_router, settings_router as https_settings_router
 from mam.api.sso_routes import router as sso_router, settings_router as sso_settings_router
 from mam.api.subclip_routes import router as subclip_router
 from mam.api.annotation_routes import router as annotation_router
@@ -84,6 +85,8 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(sso_router)
 app.include_router(sso_settings_router)
+app.include_router(https_settings_router)
+app.include_router(https_internal_router)
 app.include_router(token_router)
 app.include_router(folder_router)
 app.include_router(asset_router)

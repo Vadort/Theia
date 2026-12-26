@@ -306,6 +306,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     sessionsSetting: (signal) => request('GET', '/settings/sessions', { signal }),
     saveSessionsSetting: (body) => request('PUT', '/settings/sessions', { json: body }),
     twoFactorSetting: (signal) => request('GET', '/settings/two-factor', { signal }),
+    httpsSetting: (signal) => request('GET', '/settings/https', { signal }),
+    saveHttpsSetting: (body) => request('PUT', '/settings/https', { json: body }),
     saveTwoFactorSetting: (body) => request('PUT', '/settings/two-factor', { json: body }),
     oidcSettings: (signal) => request('GET', '/settings/oidc', { signal }),
     saveOidcSettings: (body) => request('PUT', '/settings/oidc', { json: body }),

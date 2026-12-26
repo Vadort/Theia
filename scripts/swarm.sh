@@ -986,7 +986,9 @@ check_url() {   # check_url URL : /ready ; en HTTPS, redirection depuis HTTP aus
       copts+=(--cacert "$TLS_DIR/ca.pem")
     fi
     local redir; redir=$(curl -s -m 10 "${copts[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/" || true)
-    if [[ "$redir" =~ ^30[1278]\ https:// ]]; then log "OK http://$host → HTTPS"; else log "KO http://$host : pas de redirection HTTPS ($redir)"; res=1; fi
+    if [[ "$redir" =~ ^30[1278]\ https:// ]]; then log "OK http://$host → HTTPS"
+    elif curl -fsS -m 10 "${copts[@]}" -o /dev/null "http://$host/ready" 2>/dev/null; then log "OK http://$host répond sans HTTPS (Paramètres → Connexions → HTTPS : désactivé)"
+    else log "KO http://$host : pas de redirection HTTPS ($redir)"; res=1; fi
   fi
   if curl -fsS -m 10 "${copts[@]}" "$url/ready" >/dev/null; then log "OK $url/ready"; else log "KO $url/ready"; res=1; fi
   return $res

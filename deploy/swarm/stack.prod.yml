@@ -17,8 +17,12 @@ services:
       - --providers.swarm.network=mam-backend
       - --providers.file.filename=/etc/traefik/dynamic.yml
       - --entrypoints.web.address=:80
-      - --entrypoints.web.http.redirections.entrypoint.to=websecure
-      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      # Port 80 → HTTPS : redirection de secours de traefik-dynamic.yml. Paramètres → Connexions → HTTPS peut servir Theia en
+      # HTTP aussi : Traefik relit ce choix auprès de l'API (mam/api/https_routes.py) ; sans réponse, la redirection reste.
+      - --providers.http.endpoint=http://api:8000/internal/traefik
+      - --providers.http.pollInterval=5s
+      - --entrypoints.web.transport.respondingTimeouts.readTimeout=3600s
+      - --entrypoints.web.transport.respondingTimeouts.writeTimeout=3600s
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.http.tls=true
       # Grafana par l'adresse IP (MAM_HOST_IPS) : https://IP:3000 (une IP n'a qu'un 443, déjà pris par Theia) ; port
@@ -89,6 +93,7 @@ services:
       # Paramètres → Outils : tableau de bord de Traefik
       TRAEFIK_PUBLIC_URL: "https://${TRAEFIK_HOST:?TRAEFIK_HOST (scripts/swarm.sh deploy prod)}"
       MAM_PUBLIC_URL: "https://${MAM_HOST:?MAM_HOST}"
+      HTTPS_ROUTER_RULE: ${MAM_ROUTER_RULE:?MAM_ROUTER_RULE (scripts/swarm.sh deploy prod)}
     deploy:
       labels:
         traefik.enable: "true"

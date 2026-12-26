@@ -10,7 +10,7 @@ test('rubriques : identifiants uniques, cartes réservées aux administrateurs m
   assert.equal(new Set(SECTIONS.map((s) => s.id)).size, SECTIONS.length);
   const titles = (admin) => visibleSections(admin).flatMap((s) => s.cards.map((c) => c.title));
   assert.ok(titles(true).includes('Sauvegardes de la base') && !titles(false).includes('Sauvegardes de la base'));
-  assert.equal(titles(true).length - titles(false).length, 5);
+  assert.equal(titles(true).length - titles(false).length, 6);
 });
 
 test('recherche : sans accents, par mot associé, tous les mots exigés', () => {

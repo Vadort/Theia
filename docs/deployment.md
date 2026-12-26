@@ -176,6 +176,20 @@ ou répondre « production » à la première question du script. Le nom doit me
 
 Let's Encrypt n'est pas pris en charge.
 
+### Activer ou désactiver HTTPS
+
+Paramètres → Connexions → **HTTPS** (administrateurs), sur une installation en production. Pris en compte en quelques secondes, sans redéployer.
+
+| Réglage | Effet |
+|---|---|
+| **Activé** (défaut) | `http://` est renvoyé vers `https://` |
+| **Désactivé** | Theia répond aussi en `http://`, par son nom et par son adresse IP, sans certificat à installer |
+
+- ⚠ Désactivé, mots de passe et médias circulent en clair : réseau interne seulement.
+- `https://` répond toujours : le réglage peut être rétabli depuis cette adresse. Grafana et Traefik restent en HTTPS.
+- Un navigateur peut avoir retenu l'ancienne redirection : s'il revient à `https://`, vider son cache.
+- Installation locale (Compose, ou Swarm avec `--no-https`) : HTTPS n'est pas installé. L'ajouter : `scripts/install.sh --https NOM`.
+
 ## Commandes utiles
 
 ```bash

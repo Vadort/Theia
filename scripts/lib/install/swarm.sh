@@ -391,7 +391,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     [ -z "$host_ips" ] || printf '  Aussi par adresse IP : https://%s (Grafana : https://%s:3000 ; Traefik : https://%s:8443).\n' "${host_ips%%,*}" "${host_ips%%,*}" "${host_ips%%,*}"
     printf '  Tableau de bord Traefik : https://traefik.%s (Paramètres → Outils), utilisateur « %s » ; mot de passe : cat %s/%s (changer : --reset-traefik-credentials)\n' "$mam_host" "${tf_user:-admin}" "$PWD" "$TF_SECRET"
     if [ -s secrets/tls/ca.pem ] && docker secret ls --filter label=mam.tls=self-signed -q 2>/dev/null | grep -q .; then
-      printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs).\n' "$PWD"
+      printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs ; OBS ou vMix en RTMPS).\n' "$PWD"
     fi
     printf '  Panneaux Premiere Pro et After Effects : Mon compte (docs/ingest.md) ; ces postes doivent reconnaître le certificat de Theia.\n'
     printf '  Pare-feu : ouvrir 80/tcp et 443/tcp%s de ce serveur aux utilisateurs (scripts/firewall.sh --https).\n' "${host_ips:+, 3000/tcp et 8443/tcp}"

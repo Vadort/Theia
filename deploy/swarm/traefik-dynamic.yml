@@ -9,3 +9,11 @@ tls:
     default:
       minVersion: VersionTLS12
       sniStrict: false
+# Port 80 : tout est renvoyé vers HTTPS, sauf Theia si HTTPS n'est pas imposé (route de priorité supérieure donnée par l'API).
+# 302 et non 301 : un navigateur retient un 301, et le réglage n'aurait plus d'effet sur ce poste.
+http:
+  routers:
+    to-https: {rule: "PathPrefix(`/`)", entryPoints: [web], priority: 1, middlewares: [to-https], service: noop@internal}
+  middlewares:
+    to-https:
+      redirectScheme: {scheme: https, permanent: false}

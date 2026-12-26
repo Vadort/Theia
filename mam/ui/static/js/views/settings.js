@@ -20,6 +20,7 @@ import { notifyChannelsCard } from '../notify-admin.js';
 import { retentionCard } from '../retention-admin.js';
 import { sessionsCard } from '../sessions-admin.js';
 import { twoFactorCard } from '../two-factor-admin.js';
+import { httpsCard } from '../https-admin.js';
 import { oidcCard } from '../oidc-admin.js';
 import { tamsCard } from '../tams-admin.js';
 import { padQcCard } from '../pad-qc.js';
@@ -35,7 +36,8 @@ export const SECTIONS = [
   { id: 'security', label: 'Connexions', icon: 'lock', help: 'Comment les personnes se connectent à Theia.', cards: [
     { title: 'Sessions', words: 'connexion simultanee multiple securite deconnexion login', admin: true, build: sessionsCard },
     { title: 'Double authentification', words: '2fa mfa totp code telephone securite two-factor', admin: true, build: twoFactorCard },
-    { title: 'Compte d’entreprise (OpenID Connect)', words: 'sso oidc keycloak entra azure google authentik connexion unique', admin: true, build: oidcCard }] },
+    { title: 'Compte d’entreprise (OpenID Connect)', words: 'sso oidc keycloak entra azure google authentik connexion unique', admin: true, build: oidcCard },
+    { title: 'HTTPS', words: 'http certificat chiffrement ssl tls securite certificate encryption', admin: true, build: httpsCard }] },
   { id: 'media', label: 'Médias', icon: 'film', help: 'Ce qui est produit, contrôlé et renseigné pour chaque média.', cards: [
     { title: 'Format pivot', words: 'mxf prores xdcam transcodage transcoding', build: pivotCard },
     { title: 'Champs de métadonnées', words: 'fiche formulaire form', build: fieldsAdmin },

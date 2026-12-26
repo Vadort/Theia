@@ -81,6 +81,8 @@ class Settings:
     # Production (Traefik) : tableau de bord de Traefik (TRAEFIK_PUBLIC_URL) ; accès par adresse IP : ports de Grafana et
     # du tableau de bord sur l'adresse de l'interface (GRAFANA_IP_PORT, TRAEFIK_IP_PORT ; deploy/swarm/stack.prod*.yml).
     traefik_public_url: str = field(default_factory=lambda: _env("TRAEFIK_PUBLIC_URL").strip())
+    # Règle de routage de Theia dans Traefik (production ; vide : HTTP direct) : Paramètres → Connexions → HTTPS.
+    https_router_rule: str = field(default_factory=lambda: _env("HTTPS_ROUTER_RULE").strip())
     # Adresse publique de Theia (https://theia.exemple.org) : adresses de rappel des workflows ({hook.<nom>}).
     public_url: str = field(default_factory=lambda: (_env("MAM_PUBLIC_URL").strip() or "http://localhost:8000").rstrip("/"))
     grafana_ip_port: str = field(default_factory=lambda: _env("GRAFANA_IP_PORT").strip())
