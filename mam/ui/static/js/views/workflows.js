@@ -441,7 +441,7 @@ export async function render({ api, state, params, main, signal }) {
     li.addEventListener('drop', (e) => { if (dragged) { e.preventDefault(); mark(null); const id = dragged; dragged = null; reorder(id, w.id, isAfter(e)); } });
     return li;
   };
-  const closedSections = new Set([ADVANCED]);        // sections de la palette repliées, gardées tant que la page est ouverte
+  const openSections = new Set();        // palette : toutes les sections repliées au départ ; celles ouvertes le restent tant que la page est ouverte
   const drawSide = () => {
     setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
@@ -450,8 +450,8 @@ export async function render({ api, state, params, main, signal }) {
       const drawBricks = () => {
         const found = filterBricks(available, brickQuery);
         const groups = brickGroups(found, catalog.categories);
-        replace(list, groups.length ? groups.map(([cat, items]) => h('details', { class: `wf-palette-group ${cat === ADVANCED ? '' : items[0].tone}`, open: Boolean(brickQuery) || !closedSections.has(cat),
-          ontoggle: (e) => { if (!brickQuery) closedSections[e.currentTarget.open ? 'delete' : 'add'](cat); } },
+        replace(list, groups.length ? groups.map(([cat, items]) => h('details', { class: `wf-palette-group ${cat === ADVANCED ? '' : items[0].tone}`, open: Boolean(brickQuery) || openSections.has(cat),
+          ontoggle: (e) => { if (!brickQuery) openSections[e.currentTarget.open ? 'add' : 'delete'](cat); } },
           h('summary', {}, h('span', { class: 'wf-palette-name' }, cat), h('span', { class: 'wf-palette-count' }, String(items.length))),
           items.map((b) => h('button', { type: 'button', class: `wf-palette-brick ${b.tone}`, draggable: 'true', title: b.description,
             ondragstart: (e) => { e.dataTransfer.setData('application/x-theia-brick', b.key); e.dataTransfer.effectAllowed = 'copy'; },
