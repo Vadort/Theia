@@ -124,7 +124,7 @@ def test_failure_retried_three_times_then_reported(backup_world):
     client, Session, h, tmp, nas, worker, clock, tools = backup_world
     client.put("/settings/db-backup", headers=h["alice"], json=_config(nas))
     (tools / "fail").touch()
-    clock.now = datetime.now(UTC) + timedelta(days=1)
+    clock.now = (datetime.now(UTC) + timedelta(days=2)).replace(hour=12)              # loin du créneau de 02:30, quelle que soit l'heure du test
     for i in range(3):
         assert worker.poll() is True
         assert worker.poll() is False                                                # pas avant 10 minutes

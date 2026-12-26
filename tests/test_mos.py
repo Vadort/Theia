@@ -141,10 +141,10 @@ def test_whole_exchange_with_the_simulated_newsroom(link):
     servers = [g.listen("lower"), g.listen("upper")]
     g.refresh()
     sim = subprocess.Popen([sys.executable, str(SIM), "--theia", "127.0.0.1", "--bind", "127.0.0.1", "--lower", str(g.ports["lower"]), "--upper", str(g.ports["upper"]),
-                            "--listen-lower", str(lower), "--listen-upper", str(upper), "--wait", "2", "--changes", "25"],
+                            "--listen-lower", str(lower), "--listen-upper", str(upper), "--wait", "30", "--changes", "25"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        out, _ = sim.communicate(timeout=60)
+        out, _ = sim.communicate(timeout=120)
     finally:
         sim.kill()
         for s in servers:

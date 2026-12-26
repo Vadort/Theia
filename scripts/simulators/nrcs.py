@@ -188,7 +188,7 @@ def main() -> int:
     p.add_argument("--encoding", choices=("utf-16-be", "utf-8"), default="utf-16-be")
     p.add_argument("--ro", default=f"JT20-{datetime.now():%Y%m%d}")
     p.add_argument("--title", default="Journal de 20 h (simulé)")
-    p.add_argument("--wait", type=float, default=20, help="attente des médias annoncés par Theia, en secondes")
+    p.add_argument("--wait", type=float, default=20, help="attente des médias annoncés par Theia, en secondes au plus")
     p.add_argument("--loop", type=float, default=0, help="un changement toutes les N secondes, sans fin")
     p.add_argument("--changes", type=int, default=6)
     p.add_argument("--delete", action="store_true")
@@ -200,9 +200,11 @@ def main() -> int:
     n.say(f"relié à {info.findtext('manufacturer')} {info.findtext('model')}, MOS {info.findtext('mosRev')}")
     listing = n.send(a.lower, "<mosReqAll><pause>1</pause></mosReqAll>")
     n.say(f"liste des médias demandée ({listing.tag})")
-    end = time.time() + a.wait
-    while time.time() < end and len(n.objects) < 8:
+    end, seen, still = time.time() + a.wait, 0, 0
+    while time.time() < end and still < 4:             # la liste est arrivée quand plus rien ne s'ajoute depuis 2 s
         time.sleep(0.5)
+        still = still + 1 if n.objects and len(n.objects) == seen else 0
+        seen = len(n.objects)
     ack = n.send(a.lower, "<mosObjCreate><objSlug>Reportage grève (à monter)</objSlug><objType>VIDEO</objType><objTB>25</objTB><objDur>2250</objDur>"
                  "<createdBy>Rédaction</createdBy><description><p>1 min 30, avec deux interviews</p></description></mosObjCreate>")
     wanted = ack.findtext("objID")
