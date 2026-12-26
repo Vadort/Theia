@@ -1,5 +1,6 @@
 // Mon compte : profil, mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois).
 import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace, stateBox } from '../dom.js';
+import { copyText } from '../copy.js';
 import { ADMIN_SCOPES, SCOPE_LABELS, formatDate } from '../format.js';
 import { folderPath, hasCap } from '../perm.js';
 import { capabilityList } from '../capabilities.js';
@@ -244,7 +245,7 @@ function showTokenOnce(value, name, onClose) {
   const input = h('input', { type: 'text', readonly: true, value, 'aria-label': 'Valeur du token' });
   const status = h('p', { role: 'status', class: 'help' });
   const copy = h('button', { type: 'button', class: 'btn', onclick: async () => {
-    try { await navigator.clipboard.writeText(value); status.textContent = 'Copié dans le presse-papiers.'; }
+    try { await copyText(value); status.textContent = 'Copié dans le presse-papiers.'; }
     catch { input.select(); status.textContent = 'Copie automatique impossible : la valeur est sélectionnée, copiez-la (Ctrl+C).'; }
   } }, 'Copier');
   let dialog;

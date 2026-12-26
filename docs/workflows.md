@@ -495,6 +495,9 @@ result["data"] = {...}                                                # gardé d
 Une variable inconnue est refusée à l'enregistrement. Changer une valeur de **Paramètres → Variables** s'applique aux étapes suivantes de tous les workflows. ⚠ Ne pas y mettre de secret :
 les valeurs apparaissent dans l'historique.
 
+**Quelle sortie a été prise ?** L'historique d'une brique et le détail d'un job l'affichent à côté du statut, ex. « Réussi → non conforme », pour toute
+brique à plusieurs sorties.
+
 ### Sorties et nouvelles tentatives
 
 Dans le panneau **Sorties, variables et nouvelles tentatives** de chaque brique :

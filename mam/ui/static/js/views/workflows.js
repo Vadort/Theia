@@ -7,6 +7,7 @@
 import { choosingPriority, priorityControl, priorityLabel } from '../priority.js';
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
+import { copyText, idWithCopy } from '../copy.js';
 import { formatDate, formatElapsed, formatRelative, parseApiDate, progressLabel, shortDuration } from '../format.js';
 import { paramChoices, paramVisible, setParam } from '../brick-params.js';
 import { translate } from '../i18n.js';
@@ -257,6 +258,17 @@ export function freeAlias(graph, base) {
 }
 
 /** Texte « où en est le job » d'une exécution. */
+const WARN_EXITS = ['fail', 'failed', 'defects', 'check', 'rejected', 'timeout', 'mismatch', 'missing', 'nomatch', 'error', 'on_error'];
+
+/** Sortie empruntée, à côté du statut, pour une brique qui en a plusieurs (API : `exit`) ; en orange si elle signale un problème. */
+export function exitBadge(exit) {
+  return exit ? h('span', { class: `badge ${WARN_EXITS.includes(exit.key) ? 'badge-warn' : 'badge-plain'} wf-exit`, title: 'Sortie empruntée' },
+    h('span', { 'aria-hidden': 'true' }, '→ '), h('span', {}, exit.label)) : null;
+}
+
+/** Message d'une étape sans la sortie personnalisée que le moteur ajoute à la fin (« … → libellé ») : elle est déjà affichée. */
+export const withoutExit = (message, exit) => (exit && message.endsWith(` → ${exit.label}`) ? message.slice(0, -(exit.label.length + 3)) : message);
+
 /** Rapport du contrôle qualité : une ligne par contrôle (valeur mesurée, attendu). */
 // --- Export / import JSON ----------------------------------------------------------------------------------------
 export const WORKFLOW_FORMAT = 'theia-workflow';
@@ -889,7 +901,7 @@ export async function render({ api, state, params, main, signal }) {
       !wf.enabled ? h('p', { class: 'form-msg form-msg-error' }, 'Workflow désactivé : les appels sont refusés (409) tant qu’il n’est pas activé.') : null,
       h('label', { for: 'wf-webhook-url' }, `Adresse à appeler depuis l’extérieur (POST) — propre à « ${wf.name} », secrète`), input,
       h('div', {}, h('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
-        try { await navigator.clipboard.writeText(url); status.textContent = 'Adresse copiée.'; } catch { input.select(); status.textContent = 'Copiez l’adresse sélectionnée (Ctrl+C).'; }
+        try { await copyText(url); status.textContent = 'Adresse copiée.'; } catch { input.select(); status.textContent = 'Copiez l’adresse sélectionnée (Ctrl+C).'; }
       } }, icon('copy'), 'Copier'), ' ', status),
       h('p', { class: 'help' }, 'Exemple : ', h('code', {}, `curl -X POST -H 'Content-Type: application/json' -d '{"asset_code": "…"}' '${url}'`)),
       h('p', { class: 'help' }, 'Pour changer d’adresse : Modifier, cochez « Nouvelle adresse à l’enregistrement », puis Enregistrer.'));
@@ -1063,7 +1075,7 @@ export async function render({ api, state, params, main, signal }) {
     return s.finished_at || !s.created_at ? null : h('span', { class: 'wf-step-time' }, ` · depuis ${formatElapsed(s.created_at)}`);
   };
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
-    statusBadge(s.status === 'ready' || (s.status === 'running' && s.output?.waiting) ? 'waiting' : s.status), ' ', h('strong', {}, s.label), stepTime(s),
+    statusBadge(s.status === 'ready' || (s.status === 'running' && s.output?.waiting) ? 'waiting' : s.status), ' ', h('strong', {}, s.label), s.exit ? [' ', exitBadge(s.exit)] : null, stepTime(s),
     ((text) => (text ? h('span', { class: 'muted' }, ' · ', text) : null))(brickSummary(bricks[s.brick], s.params, ctxSummary)),
     s.output?.decision ? h('span', {}, ` · ${s.output.decision === 'approved' ? 'validé' : 'refusé'} par ${s.output.decided_by}`,
       s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
@@ -1071,7 +1083,7 @@ export async function render({ api, state, params, main, signal }) {
     s.next_attempt_at && ['ready', 'on_hold'].includes(s.status) ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
     s.status === 'running' && s.output?.media_job ? h('span', { class: 'muted' },
       ` · ${s.output.detail || 'en cours'}${s.output.progress != null ? ` (${s.output.progress} %)` : ''}`) : null,
-    s.output?.message ? h('span', { class: 'muted' }, ` · « ${s.output.message} »`) : null,
+    s.output?.message ? h('span', { class: 'muted' }, ` · « ${withoutExit(s.output.message, s.exit)} »`) : null,
     s.output?.report?.checks ? qcReport(s.output.report) : null,
     s.output?.report?.kind === 'pse' ? h('p', { class: 'help' }, s.output.report.disclaimer) : null,
     s.output?.report ? h('button', { type: 'button', class: 'btn btn-small', onclick: (e) => downloadStepReport(run, s, e.currentTarget) },
@@ -1148,7 +1160,7 @@ export async function render({ api, state, params, main, signal }) {
         formatDate(r.created_at))),
         selectedId ? null : h('td', {}, r.workflow_name),
         h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
-          r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,
+          r.asset_code ? h('div', { class: 'muted mono' }, idWithCopy(r.asset_code)) : null,
           r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-clip' }, 'Subclip'), ' ', h('strong', {}, r.subclip_title || '—'), h('span', { class: 'muted' }, ` ${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s`)) : null),
         h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : r.triggered_by === 'webhook.receive' ? h('div', { class: 'muted' }, 'webhook') : r.triggered_by === 'folder.watch' ? h('div', { class: 'muted' }, 'watch folder') : null),
         h('td', {}, priorityControl({ value: r.priority, editable: manage && ['pending', 'running', 'failed'].includes(r.status),
@@ -1230,7 +1242,7 @@ export async function render({ api, state, params, main, signal }) {
       jobs.length ? h('ul', { class: 'wf-live-jobs', 'aria-label': 'Médias sur cette brique' }, jobs.map((j) => h('li', {},
         h('span', { class: `wf-chip wf-chip-${j.status}` }, LIVE_STATES[j.status] || j.status), ' ',
         j.asset_id ? h('a', { href: `#/assets/${j.asset_id}` }, j.asset_title || j.asset_code) : h('span', { class: 'muted' }, 'sans média'),
-        j.asset_code ? h('span', { class: 'muted mono' }, ` ${j.asset_code}`) : null,
+        j.asset_code ? h('span', { class: 'muted mono' }, ' ', idWithCopy(j.asset_code)) : null,
         h('div', { class: 'muted' }, j.detail ? `${j.detail}${j.progress != null ? ` (${j.progress} %)` : ''} · ` : '', `depuis ${formatElapsed(j.since)} · `,
           h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(j.run_id) }, 'voir le job')),
         previousLine(j.previous)))) : null);
@@ -1254,9 +1266,9 @@ export async function render({ api, state, params, main, signal }) {
     const top = box.querySelector('ul')?.scrollTop || 0;
     replace(box, h('h3', {}, `Historique (${data.total})`),
       data.items.length ? h('ul', { class: 'wf-live-jobs', 'aria-label': 'Médias passés dans cette brique' }, data.items.map((p) => h('li', {},
-        statusBadge(p.status), ' ',
+        statusBadge(p.status), ' ', exitBadge(p.exit), p.exit ? ' ' : null,
         p.asset_id ? h('a', { href: `#/assets/${p.asset_id}` }, p.asset_title || p.asset_code) : h('span', { class: 'muted' }, 'sans média'),
-        p.asset_code ? h('span', { class: 'muted mono' }, ` ${p.asset_code}`) : null,
+        p.asset_code ? h('span', { class: 'muted mono' }, ' ', idWithCopy(p.asset_code)) : null,
         h('div', { class: 'muted' }, p.seconds != null ? [h('strong', {}, shortDuration(p.seconds)), ' dans la brique · '] : null, `${formatDate(p.finished_at)} · `,
           h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(p.run_id) }, 'voir le job')),
         previousLine(p.previous)))) : h('p', { class: 'muted' }, 'Aucun média n’est encore passé dans cette brique.'),

@@ -9,6 +9,7 @@ import { markerTimeline } from '../markers.js';
 import { waveformLane } from '../waveform.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { idWithCopy } from '../copy.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, canRunWorkflows, folderPath, hasCap, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
@@ -444,7 +445,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
     const techInfo = h('dl', { class: 'meta' },
-      ...pair('ID', h('span', { class: 'mono asset-code' }, asset.code)),
+      ...pair('ID', h('span', { class: 'mono asset-code' }, idWithCopy(asset.code))),
       ...pair('Nom du fichier', h('span', { class: 'mono' }, asset.filename)),
       ...pair('Type MIME', asset.mime_type),
       ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),

@@ -4,6 +4,7 @@
 // vers un dossier. Pagination, filtres et tri côté serveur (API) ; droits revérifiés par l'API.
 import { mediaUrl } from '../api.js';
 import { announce, confirmDialog, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { idWithCopy } from '../copy.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
   selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
@@ -309,7 +310,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('a', { class: 'btn btn-primary', href: `#/assets/${a.id}` }, icon('open'), 'Ouvrir la fiche'),
         token && hasCap(state.me, 'assets.download') ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
       h('dl', { class: 'meta' },
-        ...pair('ID', h('span', { class: 'mono asset-code' }, a.code)),
+        ...pair('ID', h('span', { class: 'mono asset-code' }, idWithCopy(a.code))),
         ...pair('Statut', [statusBadge(a.status), assetMarks(a)]),
         ...pair('Type', mediaTypeLabel(a.mime_type)),
         ...pair('Durée', formatDuration(a.duration_seconds)),
@@ -551,7 +552,7 @@ function listView(items, decorate = (el) => el, token = null, sel = null) {
     h('tbody', {}, items.map((a, i) => decorate(h('tr', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` },
       checkCell(sel, a),
       h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
-        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.code ? `${a.code} · ${a.filename}` : a.filename)))),
+        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, idWithCopy(a.code), a.code ? ` · ${a.filename}` : a.filename)))),
       h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, stateDots(a)),
       h('td', { class: 'num' }, formatClock(a.duration_seconds)), h('td', { class: 'num' }, formatBytes(a.size_bytes)),
       h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
@@ -576,7 +577,7 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
       h('span', { class: 'tile-meta' }, (() => {
         const meta = `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`;
-        return h('span', { title: meta }, meta);              // texte complet au survol s'il est tronqué
+        return h('span', { title: meta }, idWithCopy(a.code), a.code ? meta.slice(a.code.length) : meta);              // texte complet au survol s'il est tronqué
       })(), stateDots(a)))), a, i);
   }));
 }

@@ -34,6 +34,7 @@ from mam.permissions import Right, effective_rights, in_folders, readable_folder
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.projects import not_sendable
 from mam.workflows import bricks, loops
+from mam.workflows.flow import ERROR_LABEL, ERROR_PORT
 from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run, set_priority
 
 router = APIRouter(tags=["workflows"])
@@ -94,6 +95,7 @@ class StepOut(BaseModel):
     status: str
     attempts: int
     output: dict | None
+    exit: dict | None = Field(None, description="sortie empruntée si la brique en a plusieurs : `key`, `label` ; null : sortie unique ou sans nom")
     error: str | None
     next_attempt_at: datetime | None
     created_at: datetime | None
@@ -194,6 +196,7 @@ class NodePassageOut(BaseModel):
     asset_code: str | None
     asset_title: str | None
     status: str = Field(description="issue du passage : succeeded | failed | cancelled ; déclencheur : état du job lancé (aussi pending, running)")
+    exit: dict | None = Field(None, description="sortie empruntée si la brique en a plusieurs : `key`, `label` ; null : sortie unique ou sans nom")
     arrived_at: datetime | None
     finished_at: datetime | None
     seconds: float | None = Field(description="temps passé dans la brique, attente comprise (null : déclencheur)")
@@ -314,9 +317,22 @@ def _step_out(s: WorkflowStep, manage: bool = False) -> StepOut:
     """`manage` : faux, l'adresse de rappel de « Attendre un événement » est retirée (qui l'a peut faire avancer le job)."""
     output = s.output if manage or not s.output else {k: v for k, v in s.output.items() if k != "hook"}
     return StepOut(id=s.id, node_id=s.node_id, from_node_id=s.from_node_id, brick=s.brick, label=_label(s.brick),
-                   params=s.params or {}, status=s.status, attempts=s.attempts, output=output, error=s.error,
+                   params=s.params or {}, status=s.status, attempts=s.attempts, output=output,
+                   exit=_exit(s.brick, s.status, (s.output or {}).get("_port"), (s.output or {}).get("route")), error=s.error,
                    next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
                    finished_at=s.finished_at)
+
+
+def _exit(brick: str, state: str, port: str | None, route: str | None) -> dict | None:
+    """Sortie par laquelle le job a quitté la brique. `route` : libellé d'une sortie personnalisée, gardé avec l'étape."""
+    if state == "failed" and port == ERROR_PORT:
+        return {"key": port, "label": ERROR_LABEL}
+    b = bricks.brick_of(brick)
+    if state != "succeeded" or b is None:
+        return None
+    key = port or "out"
+    label = route or dict(b.outputs).get(key)
+    return {"key": key, "label": label} if label else None
 
 
 def _spent(start: datetime | None, end: datetime | None) -> float | None:
@@ -735,15 +751,16 @@ def workflow_node_history(workflow_id: uuid.UUID, node_id: str, db: Annotated[Se
              WorkflowStep.status.in_(("succeeded", "failed", "cancelled")))
     total = db.scalar(select(func.count()).select_from(WorkflowStep).where(*where)) or 0
     rows = db.execute(select(WorkflowStep.run_id, WorkflowStep.from_node_id, WorkflowStep.status, WorkflowStep.created_at,
-                             WorkflowStep.finished_at, WorkflowRun.asset_id, Asset.code, Asset.title)
+                             WorkflowStep.finished_at, WorkflowRun.asset_id, Asset.code, Asset.title,
+                             WorkflowStep.output["_port"].as_string(), WorkflowStep.output["route"].as_string())
                       .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
                       .outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(*where)
                       .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.id).limit(limit)).all()
     previous = _previous_steps(db, {(r[0], r[1]) for r in rows})
     return NodeHistoryOut(total=total, items=[
         NodePassageOut(run_id=r, asset_id=a, asset_code=c, asset_title=t, status=st, arrived_at=arrived, finished_at=end,
-                       seconds=_spent(arrived, end), previous=previous.get((r, origin)))
-        for r, origin, st, arrived, end, a, c, t in rows])
+                       seconds=_spent(arrived, end), previous=previous.get((r, origin)), exit=_exit(node["brick"], st, port, route))
+        for r, origin, st, arrived, end, a, c, t, port, route in rows])
 
 
 @router.post("/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)

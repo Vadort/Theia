@@ -6,6 +6,7 @@
 // techniques en mode avancé), test de configuration avant d'enregistrer, démarrage / arrêt / redémarrage de
 // l'écoute avec confirmation dès qu'une réception peut être interrompue. L'API revérifie droits et paramètres.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openContextMenu, pageHeader, replace, stateBox } from '../dom.js';
+import { copyText } from '../copy.js';
 import { mediaUrl } from '../api.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
@@ -614,7 +615,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   // --- Sources, destinations et enregistrements (zone actualisée) -----------------------------------------
   const copyButton = (input) => h('button', { type: 'button', class: 'btn btn-small', onclick: async (e) => {
     const b = e.currentTarget;
-    try { await navigator.clipboard.writeText(input.value); b.textContent = 'Copiée'; announce('Adresse copiée.'); } catch {
+    try { await copyText(input.value); b.textContent = 'Copiée'; announce('Adresse copiée.'); } catch {
       input.select(); b.textContent = 'Sélectionnée : Ctrl+C';
     }
     setTimeout(() => { b.textContent = 'Copier'; }, 2500);

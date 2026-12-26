@@ -1,6 +1,7 @@
 // Double authentification du compte connecté : activation (QR code, codes de secours), désactivation. Utilisée par « Mon compte »
 // et par l'écran imposé après la connexion (mam/mfa.py).
 import { busy, errorState, field, formMessage, h, loadingState, openDialog, replace } from './dom.js';
+import { copyText } from './copy.js';
 
 export const codeInput = (extra = {}) => h('input', { type: 'text', autocomplete: 'one-time-code', autocapitalize: 'none', spellcheck: 'false', maxlength: '40', required: true, ...extra });
 
@@ -13,7 +14,7 @@ function recoveryCodes(codes, onDone, doneLabel) {
     h('pre', { class: 'recovery-codes', translate: 'no', tabindex: '0', 'aria-label': 'Codes de secours' }, text),
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'btn', onclick: async () => {
-        try { await navigator.clipboard.writeText(text); formMessage(msg, 'ok', 'Codes copiés.'); } catch { formMessage(msg, 'error', 'Copie impossible : sélectionnez les codes à la main.'); }
+        try { await copyText(text); formMessage(msg, 'ok', 'Codes copiés.'); } catch { formMessage(msg, 'error', 'Copie impossible : sélectionnez les codes à la main.'); }
       } }, 'Copier les codes'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: onDone }, doneLabel)), msg);
 }

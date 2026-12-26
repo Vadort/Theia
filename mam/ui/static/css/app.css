@@ -1520,6 +1520,10 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-inspector-history { margin-top: 1rem; }
 .wf-step-time { font-variant-numeric: tabular-nums; }
 .wf-node-busy .wf-node-live { cursor: pointer; }
+.id-copy { display: inline-flex; align-items: center; gap: .15rem; vertical-align: bottom; }
+.copy-id { display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem; min-height: 1.5rem; padding: 0; border: 0; border-radius: var(--radius-sm, 4px); background: none; color: var(--muted); cursor: pointer; margin-block: -.2rem; }
+.wf-exit { align-items: baseline; vertical-align: .05em; } .wf-exit::before { display: none; } .wf-exit > [aria-hidden] { line-height: 0; }
+.copy-id:hover { color: var(--text); background: var(--surface-2); }
 .btn-link { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }
 
 /* Sélection multiple sur le canevas des workflows */

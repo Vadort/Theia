@@ -5,6 +5,7 @@
 // et journalisation sont faits par l'API.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace,
   stateBox } from '../dom.js';
+import { copyText } from '../copy.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
 import { ingestTargets } from './ingest.js';
@@ -554,7 +555,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
   }
 
   async function copyId(id, btn) {
-    try { await navigator.clipboard.writeText(id); btn.textContent = 'Copié'; announce('Identifiant du flux copié.'); }
+    try { await copyText(id); btn.textContent = 'Copié'; announce('Identifiant du flux copié.'); }
     catch { btn.textContent = 'Copie impossible'; }
     setTimeout(() => { btn.textContent = 'Copier l’identifiant'; }, 1500);
   }

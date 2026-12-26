@@ -1,6 +1,7 @@
 // Conduites de la rédaction (MOS) : la liste, une conduite et l'état de ses vidéos, les vidéos attendues, les médias à glisser dans un sujet.
 // Theia ne modifie jamais une conduite : la rédaction en reste maîtresse.
 import { announce, busy, errorState, formMessage, h, loadingState, openDialog, pageHeader, replace, stateBox } from '../dom.js';
+import { copyText, idWithCopy } from '../copy.js';
 import { formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { hasCap } from '../perm.js';
@@ -26,14 +27,14 @@ const length = (s) => (s === null || s === undefined ? '' : formatDuration(s));
 /** Média à glisser dans un sujet de la rédaction (référence MOS en texte), ou à copier. */
 function mediaRow(m) {
   const copy = h('button', { type: 'button', class: 'btn btn-quiet', title: 'Copier la référence, à coller dans un sujet', onclick: async () => {
-    try { await navigator.clipboard.writeText(m.reference); announce('Référence copiée.'); replace(copy, icon('check'), 'Copié'); }
+    try { await copyText(m.reference); announce('Référence copiée.'); replace(copy, icon('check'), 'Copié'); }
     catch { announce('Copie impossible : glissez le média.', true); }
   } }, icon('copy'), 'Copier');
   return h('li', { class: 'is-draggable', draggable: 'true', ondragstart: (e) => {
     e.dataTransfer.setData('text/plain', m.reference);
     e.dataTransfer.setData('text/xml', m.reference);
     e.dataTransfer.effectAllowed = 'copy';
-  } }, h('div', {}, h('a', { href: `#/assets/${m.id}`, translate: 'no' }, m.title), h('div', { class: 'muted' }, `${m.code}${m.duration ? ` · ${length(m.duration)}` : ''}`)),
+  } }, h('div', {}, h('a', { href: `#/assets/${m.id}`, translate: 'no' }, m.title), h('div', { class: 'muted' }, idWithCopy(m.code), m.duration ? ` · ${length(m.duration)}` : '')),
   m.state === 'ready' ? null : badge(STATES[m.state]), copy);
 }
 
@@ -70,7 +71,7 @@ export async function render({ api, state, main, params = {}, signal }) {
             try { await api.linkWanted(p.id, a.id); dialog.close(); announce('Média associé. La rédaction est prévenue.'); await load(); }
             catch (err) { formMessage(msg, 'error', err.message); busy(pick, false); }
           } }, 'Associer');
-          return h('li', {}, h('div', {}, h('span', { translate: 'no' }, a.title), h('div', { class: 'muted' }, `${a.code}${a.duration_seconds ? ` · ${length(a.duration_seconds)}` : ''}`)), pick);
+          return h('li', {}, h('div', {}, h('span', { translate: 'no' }, a.title), h('div', { class: 'muted' }, idWithCopy(a.code), a.duration_seconds ? ` · ${length(a.duration_seconds)}` : '')), pick);
         }) : h('li', { class: 'muted' }, 'Aucun média trouvé.'));
       } catch (err) { formMessage(msg, 'error', err.message); }
     };

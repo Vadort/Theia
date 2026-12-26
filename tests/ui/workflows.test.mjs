@@ -4,12 +4,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam } from '../../mam/ui/static/js/views/workflows.js';
+import { filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam, withoutExit } from '../../mam/ui/static/js/views/workflows.js';
 
 const brick = JSON.parse(readFileSync(new URL('./fixtures/transcode-brick.json', import.meta.url)));
 const param = (key) => brick.params.find((p) => p.key === key);
 const defaults = Object.fromEntries(brick.params.filter((p) => p.default !== undefined).map((p) => [p.key, p.default]));
 const keys = (p, params) => paramChoices(param(p), params).map(([k]) => k);
+
+test('message d’étape : la sortie déjà affichée à côté du statut n’est pas répétée', () => {
+  assert.equal(withoutExit('niveau = -18 → trop fort', { key: 'r1', label: 'trop fort' }), 'niveau = -18');
+  assert.equal(withoutExit('a → b', { key: 'fail', label: 'non conforme' }), 'a → b');
+  assert.equal(withoutExit('a → b', null), 'a → b');
+});
 
 test('recherche de briques : nom, catégorie ou description, sans accents', () => {
   const bricks = [{ key: 'a', label: 'Réduire', category: 'Vidéo', description: 'Diminue la résolution' },

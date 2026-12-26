@@ -69,6 +69,7 @@ La page s'actualise toute seule.
 
 **Chercher et filtrer**
 
+- Bouton à côté de chaque **ID** : le copier d'un clic (médiathèque, fiche, jobs, workflows, conduites).
 - Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, projet) et par statut, tri.
 - **Recherche avancée** : des critères « champ, condition, valeur », tous obligatoires. Par exemple « Type *n'est pas* Subclip » et
   « Résolution *au moins* Full HD ».

@@ -112,3 +112,32 @@ def test_step_vars_flatten_outputs():
     assert out == {"file_name": "a.mp4", "file_size": 3, "status": 200, "tags": "a, b", "loudness_lufs": -23.1}
     assert flow.route_holds("-22,5", "gt", "-23") and not flow.route_holds("abc", "gt", "1")
     assert flow.route_holds("JT", "not_equals", "sport") and flow.route_holds("", "empty", "")
+
+
+def test_history_tells_which_output_was_taken(world):
+    """Condition, sortie personnalisée et sortie « échec » : nommées dans le job et dans l'historique de la brique ; sinon rien."""
+    client, Session, h, ids = world
+    custom = {**node("d", "var.set", name="niveau", value="-18", type="number"),
+              "routes": [{"label": "trop fort", "subject": "{var.niveau}", "condition": "gt", "value": "-23"}]}
+    g = graph_body(ids, [custom, node("c", "flow.condition", conditions="{var.niveau} > 0"), node("e", "var.set", name="n", value="x", type="number"),
+                         node("z", "log", message="fin")],
+                   [link("t", "d"), link("d", "c", "r1"), link("c", "e", "no"), link("e", "z", flow.ERROR_PORT)])
+    wf = client.post("/workflows", headers=h["alice"], json=g)
+    assert wf.status_code == 201, wf.text
+    index(Session, add_asset(Session, ids["rushes"]))
+    drain(Session)
+    run, _ = _steps(Session)
+    want = {"d": {"key": "r1", "label": "trop fort"}, "c": {"key": "no", "label": "faux"}, "e": {"key": flow.ERROR_PORT, "label": "échec"}, "z": None}
+    steps = client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["steps"]
+    assert {s["node_id"]: s["exit"] for s in steps} == want
+    for nid, expected in want.items():
+        past = client.get(f"/workflows/{wf.json()['id']}/nodes/{nid}/history", headers=h["alice"]).json()["items"]
+        assert [p["exit"] for p in past] == [expected], nid
+
+
+def test_every_output_with_a_name_can_be_shown():
+    from mam.api.workflow_routes import _exit
+    for key, (b, *_) in bricks.ACTIONS.items():
+        for port, label in b.outputs:
+            assert _exit(key, "succeeded", port, None) == ({"key": port, "label": label} if label else None), key
+    assert _exit("media.conform", "cancelled", "fail", None) is None and _exit("retirée", "succeeded", "x", None) is None

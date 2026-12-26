@@ -7,6 +7,7 @@
 import { mergeCounts } from '../jobs-count.js';
 import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { idWithCopy } from '../copy.js';
 import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
@@ -205,7 +206,7 @@ export async function render({ api, params, main, signal, navigate }) {
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
       canPick() ? jobSelection.cell(job.id, `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`) : null,
-      h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, job.asset.code) : null),
+      h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, idWithCopy(job.asset.code)) : null),
       h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
       h('td', {}, priorityControl({ value: job.priority, editable: job.can_prioritize, what: `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,

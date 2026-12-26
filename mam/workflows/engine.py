@@ -659,6 +659,7 @@ def _record_failure(session_factory, step_id, attempts: int, message: str, perma
         if (permanent or step.attempts >= max_attempts) and handlers:
             # Sortie « Échec » reliée : l'étape est en échec, le job continue par cette sortie.
             step.status, step.finished_at, step.next_attempt_at = "failed", now, None
+            step.started_at = step.started_at or now          # perdu avec l'annulation de l'essai : l'historique l'exige
             step.output = {"error_handled": True, "_port": flow.ERROR_PORT, "message": f"échec : {message}"[:500]}
             if run.status == "pending":
                 run.status, run.started_at = "running", now
@@ -678,6 +679,7 @@ def _record_failure(session_factory, step_id, attempts: int, message: str, perma
             return
         if permanent or step.attempts >= max_attempts:
             step.status, step.finished_at = "failed", now
+            step.started_at = step.started_at or now
             _abort_others(db, run, step.id, ABORTED_BY_FAILURE, now)
             run.status, run.finished_at = "failed", now
             run.error = f"brique « {_label(step.brick)} » : {message}"[:2000]
