@@ -141,3 +141,12 @@ test('liste des workflows : recherche et déplacement', () => {
   assert.equal(moveWorkflow(list, 'a', 'a'), list);
   assert.equal(moveWorkflow(list, 'z', 'a'), list);
 });
+
+test('Entrée dans la recherche de briques : le nom qui commence par la recherche passe avant', async () => {
+  const { firstBrick } = await import('../../mam/ui/static/js/views/workflows.js');
+  const found = [{ key: 'transcribe', label: 'Transcription' }, { key: 'script', label: 'Script' }];
+  assert.equal(firstBrick(found, 'script').key, 'script');
+  assert.equal(firstBrick(found, 'crip').key, 'transcribe');
+  assert.equal(firstBrick(found, ' '), null);
+  assert.equal(firstBrick([], 'x'), null);
+});

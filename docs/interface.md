@@ -71,6 +71,7 @@ La page s'actualise toute seule.
 
 - Bouton à côté de chaque **ID** : le copier d'un clic (médiathèque, fiche, jobs, workflows, conduites).
 - Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, projet) et par statut, tri.
+- **Entrée** lance la recherche depuis n'importe quel champ, listes de la recherche avancée comprises (**Espace** ouvre la liste).
 - **Recherche avancée** : des critères « champ, condition, valeur », tous obligatoires. Par exemple « Type *n'est pas* Subclip » et
   « Résolution *au moins* Full HD ».
   - *est*, *n'est pas* : type, statut, mot-clé, émission, auteur, lieu, champs ajoutés par l'administrateur ;

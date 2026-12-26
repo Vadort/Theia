@@ -264,7 +264,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
     for (const k of Object.keys(v)) if (v[k] === '') v[k] = undefined;
     return v;
   };
-  const apply = () => { const v = values(); if (v) go(v); };
+  const apply = () => {
+    const v = values();
+    if (!v) return;
+    const before = location.hash;
+    go(v);
+    if (location.hash === before) load();                 // même recherche relancée : la liste est relue
+  };
   form.addEventListener('submit', (e) => { e.preventDefault(); apply(); });
   form.querySelectorAll('.filters select').forEach((s) => s.addEventListener('change', apply));
 
@@ -280,11 +286,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const pane = h('aside', { class: 'card preview-pane', 'aria-labelledby': 'pane-title', hidden: true });
   const layout = h('div', { class: 'library' }, treeNav, h('div', {}, form, moveMsg, results), pane);
   foldFolders(foldersFolded, false);
-  const breadcrumb = folder ? h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
-    h('li', {}, h('a', { href: '#/library' }, 'Tous mes dossiers')),
-    folderPath(state.folders, folder.id).map((f) => h('li', {}, f.id === folder.id
-      ? h('span', { 'aria-current': 'page' }, f.name) : h('a', { href: `#/library?folder=${f.id}` }, f.name))))) : null;
-  replace(main, breadcrumb, header, layout);
+  // Même bouton de retour que la fiche d'un média : le dossier parent, ou tous les dossiers.
+  const parent = folder ? folderPath(state.folders, folder.id).at(-2) : null;
+  const back = folder ? h('a', { class: 'back-link', href: parent ? `#/library?folder=${parent.id}` : '#/library' },
+    icon('back', { size: 16 }), h('span', {}, parent ? `Dossier ${parent.name}` : 'Tous mes dossiers')) : null;
+  replace(main, back, header, layout);
   if (params.folder && !folder) {
     replace(results, stateBox({ kind: 'empty', title: 'Dossier introuvable',
       message: 'Ce dossier n’existe pas ou vous n’y avez pas accès.', actions: [h('a', { class: 'btn', href: '#/library' }, 'Tous mes dossiers')] }));

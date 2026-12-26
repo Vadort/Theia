@@ -156,7 +156,9 @@ function renderHeader(activeNav) {
   search.addEventListener('submit', (e) => {
     e.preventDefault();
     const q = query.value.trim();
+    const before = location.hash;
     navigate('/library', q ? { q } : {});
+    if (location.hash === before) window.dispatchEvent(new HashChangeEvent('hashchange'));     // même recherche relancée
   });
   const accountNav = limited ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
     h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null, title: 'Mon compte' }, icon('user'), h('span', { class: 'account-label' }, 'Mon compte'))));

@@ -86,7 +86,7 @@ export function criteriaBuilder({ criteria = [], defs = [] }) {
   let serial = 0;
   const addRow = (c = null, focus = false) => {
     const n = ++serial;
-    const field = h('select', { 'aria-label': 'Champ' }, h('option', { value: '' }, '— Choisir un champ —'),
+    const field = h('select', { 'aria-label': 'Champ', 'data-enter-submits': '' }, h('option', { value: '' }, '— Choisir un champ —'),
       fields.map((f) => h('option', { value: f.key, selected: f.key === c?.key }, f.label)),
       c && !fields.some((f) => f.key === c.key) ? h('option', { value: c.key, selected: true }, c.key.replace(/^f\./, '')) : null);
     const host = h('span', { class: 'criterion-rest' });
@@ -94,11 +94,11 @@ export function criteriaBuilder({ criteria = [], defs = [] }) {
     const draw = (cur) => {
       const f = fields.find((x) => x.key === field.value) || (field.value ? { key: field.value, ops: IS } : null);
       if (!f) { replace(host); row.read = () => null; return; }
-      const op = h('select', { 'aria-label': 'Condition' }, f.ops.map(([v, l]) => h('option', { value: v, selected: v === cur?.op }, l)));
+      const op = h('select', { 'aria-label': 'Condition', 'data-enter-submits': '' }, f.ops.map(([v, l]) => h('option', { value: v, selected: v === cur?.op }, l)));
       const start = !cur ? '' : f.input === 'duration' ? formatClock(Number(cur.value)) : f.input === 'size' ? String(+(Number(cur.value) / GO).toFixed(3)).replace('.', ',')
         : f.input === 'moment' ? localDay(cur.value) : cur.value;
       const options = f.options && cur && !f.options.some(([v]) => v === cur.value) ? [...f.options, [cur.value, cur.value]] : f.options;
-      const value = options ? h('select', { 'aria-label': 'Valeur', id: `crit-${n}` }, options.map(([v, l]) => h('option', { value: v, selected: v === cur?.value }, l)))
+      const value = options ? h('select', { 'aria-label': 'Valeur', id: `crit-${n}`, 'data-enter-submits': '' }, options.map(([v, l]) => h('option', { value: v, selected: v === cur?.value }, l)))
         : h('input', { 'aria-label': 'Valeur', id: `crit-${n}`, type: f.input === 'date' || f.input === 'moment' ? 'date' : 'text', value: start, autocomplete: 'off', maxlength: '500',
           placeholder: { duration: 'h:min:s ou minutes', size: 'en Go' }[f.input] || null });
       replace(host, op, h('span', { class: 'criterion-value' }, value));

@@ -47,6 +47,13 @@ export function filterBricks(bricks, query = '') {
   });
 }
 
+/** Brique ajoutée par Entrée : celle dont le nom commence par la recherche, sinon la première trouvée. */
+export function firstBrick(found, query) {
+  const norm = (s) => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+  const starts = (b) => [b.label, translate(b.label || '')].some((s) => norm(s).startsWith(norm(query)));
+  return norm(query) ? found.find(starts) || found[0] || null : null;
+}
+
 /** Workflows dont le nom ou la description contient tous les mots cherchés. */
 export function filterWorkflows(workflows, query = '') {
   const kept = new Set(filterBricks(workflows.map((w) => ({ label: w.name, description: w.description, id: w.id })), query).map((x) => x.id));
@@ -461,6 +468,12 @@ export async function render({ api, state, params, main, signal }) {
       };
       const search = h('input', { type: 'search', id: 'wf-brick-search', class: 'wf-brick-search', value: brickQuery, autocomplete: 'off',
         placeholder: 'Rechercher une brique…', 'aria-label': 'Rechercher une brique',
+        onkeydown: (e) => {
+          if (e.key !== 'Enter' || e.isComposing) return;
+          e.preventDefault();
+          const brick = firstBrick(brickGroups(filterBricks(available, brickQuery), catalog.categories).flatMap(([, items]) => items), brickQuery);
+          if (brick) { canvas.addNode(brick.key); announce(`Brique « ${brick.label} » ajoutée.`); }
+        },
         oninput: () => { brickQuery = search.value; announce(`${drawBricks()} brique(s) trouvée(s).`); } });
       drawBricks();
       replace(side, h('h2', { class: 'wf-side-title' }, 'Briques'), search,
@@ -477,6 +490,11 @@ export async function render({ api, state, params, main, signal }) {
     };
     const search = h('input', { type: 'search', id: 'wf-search', class: 'wf-brick-search', value: workflowQuery, autocomplete: 'off',
       placeholder: 'Rechercher…', 'aria-label': 'Rechercher un workflow',
+      onkeydown: (e) => {                         // Entrée : ouvre le premier workflow trouvé
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        if (workflowQuery.trim()) list.querySelector('.wf-side-list button')?.click();
+      },
       oninput: () => { workflowQuery = search.value; announce(`${drawList()} workflow(s) trouvé(s).`); } });
     drawList();
     replace(side, title, search, manage && workflows.length > 1 ? h('p', { class: 'help wf-side-hint' }, 'Glissez un workflow pour le déplacer (ou Alt + ↑ / ↓).') : null, list);

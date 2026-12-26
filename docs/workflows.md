@@ -25,7 +25,8 @@ s'exécutent en parallèle.
 2. Choisir le **déclencheur** et ses réglages dans le panneau de droite.
 3. **Ajouter des briques** : les glisser depuis la palette de gauche, ou cliquer dessus. Le champ de recherche cherche dans
    leur nom, leur section et leur description. Les briques pointues (Fichier maître, TAMS, Script…) sont en bas, dans **Avancé**. Les sections sont
-   repliées à l'ouverture ; une recherche montre directement les briques trouvées.
+   repliées à l'ouverture ; une recherche montre directement les briques trouvées, et **Entrée** ajoute celle
+   dont le nom correspond le mieux.
 4. **Relier** : tirer la pastille de droite d'une brique vers la suivante, ou utiliser **Relier à…**.
 5. **Enregistrer**. Décocher **Actif** pour préparer un workflow sans qu'il se déclenche.
 

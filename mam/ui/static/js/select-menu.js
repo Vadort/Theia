@@ -128,6 +128,8 @@ function onKey(e) {
   if (!usable(select)) return;
   if (!menu) {
     if (e.ctrlKey || e.metaKey) return;
+    // Critère de recherche déjà choisi : Entrée lance la recherche (Espace ou Alt + ↓ rouvre la liste).
+    if (e.key === 'Enter' && 'enterSubmits' in select.dataset && select.value && select.form) { e.preventDefault(); select.form.requestSubmit(); return; }
     if (e.key === ' ' || e.key === 'Enter' || e.key === 'F4' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) { e.preventDefault(); open(select); }
     return;
   }
