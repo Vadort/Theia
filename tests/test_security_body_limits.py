@@ -64,7 +64,7 @@ def test_upload_validation_errors(ctx, auth_headers):
 
 
 def test_declared_oversize_upload_rejected_before_reading(ctx, auth_headers, written):
-    """Longueur déclarée au-delà de MAX_UPLOAD_BYTES + marge : 413 immédiat, rien d'écrit (appel ASGI direct : 600 Mo
+    """Longueur déclarée au-delà de MAX_UPLOAD_BYTES + marge : 413 immédiat, rien d'écrit (appel ASGI direct : 3 Go
     annoncés, quelques octets envoyés)."""
     import asyncio
 
@@ -80,7 +80,7 @@ def test_declared_oversize_upload_rejected_before_reading(ctx, auth_headers, wri
 
     async def send(message):
         sent.append(message)
-    headers = [(b"content-type", b"multipart/form-data; boundary=x"), (b"content-length", str(600 << 20).encode()),
+    headers = [(b"content-type", b"multipart/form-data; boundary=x"), (b"content-length", str(3 << 30).encode()),
                (b"authorization", auth_headers["Authorization"].encode())]
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
              "path": "/assets", "raw_path": b"/assets", "query_string": b"", "headers": headers,

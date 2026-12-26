@@ -4,6 +4,7 @@
 import { attachmentUrl } from './api.js';
 import { h, replace } from './dom.js';
 import { formatBytes, formatDate, KIND_LABELS } from './format.js';
+import { icon } from './icons.js';
 
 const SUBTITLES = /\.(srt|vtt|ass|ttml)$/i;
 const STATUS = {
@@ -45,16 +46,18 @@ export function filesSection({ api, asset, getToken = () => null }) {
   function item(f) {
     const st = STATUS[f.status];
     // Original sur un partage : protocole en plus (SMB, NFS).
-    const place = f.kind === 'original' && asset.location ? `${(asset.location.protocol || '').toUpperCase()} « ${f.storage} »` : f.storage || 'Stockage de Theia';
+    const place = f.kind === 'original' && asset.location ? `${(asset.location.protocol || '').toUpperCase()} « ${f.storage} »` : f.storage;
     const token = f.attachment_id ? getToken() : null;
     return h('li', {},
       h('div', { class: `file-node${f.kind === 'original' ? ' is-original' : ''}` },
-        h('div', { class: 'file-head' }, h('strong', {}, fileLabel(f)),
-          token ? h('a', { href: attachmentUrl(f.attachment_id, token), download: f.name }, f.name) : h('span', {}, f.name),
-          f.size_bytes ? h('span', { class: 'muted' }, formatBytes(f.size_bytes)) : null,
-          st ? h('span', { class: `badge ${st[0]}` }, st[1]) : null),
-        f.path ? h('div', { class: 'file-path' }, h('span', { class: 'muted' }, place), ' › ', h('code', {}, f.path)) : null,
-        f.source ? h('div', { class: 'muted' }, f.source, f.created_at ? ` · ${formatDate(f.created_at)}` : null) : null),
+        h('div', { class: 'file-head' },
+          f.kind === 'original' ? null : h('span', { class: 'file-arrow', 'aria-hidden': 'true' }, icon('child', { size: 18 })),
+          h('strong', {}, fileLabel(f)),
+          token ? h('a', { href: attachmentUrl(f.attachment_id, token), download: f.name }, f.name) : h('span', { class: 'muted' }, f.name),
+          st ? h('span', { class: `badge ${st[0]}` }, st[1]) : null,
+          f.size_bytes ? h('span', { class: 'file-size' }, formatBytes(f.size_bytes)) : null),
+        f.path ? h('div', { class: 'file-path' }, place ? `${place} › ` : null, h('span', {}, f.path)) : null,
+        f.source ? h('div', { class: 'file-path' }, f.source, f.created_at ? ` · ${formatDate(f.created_at)}` : null) : null),
       f.children.length ? h('ul', {}, f.children.map(item)) : null);
   }
 

@@ -44,6 +44,9 @@ présent**.
 | Source arrêtée, modifiée ou supprimée | ce qui a été reçu est enregistré |
 | Redémarrage du service | l'enregistrement reprend dans un nouveau fichier |
 
+Chaque média enregistré, par un REC manuel ou planifié, en Ingest comme en MXL, porte d'office **Origine : REC** dans ses
+métadonnées. La ligne reste modifiable.
+
 Un flux vide ne crée pas de média. Si le stockage est indisponible à la fin, l'envoi est retenté 5 fois, puis passe « En échec »
 avec **Relancer l'envoi** : jamais de doublon.
 

@@ -18,6 +18,9 @@ Première version publique, en préparation (0.1.0).
 - Stockage « Médias déjà archivés » : reprise d'une archive existante, sans déplacer les originaux
 - Double authentification (application du téléphone, codes de secours) et compte d'entreprise (OpenID Connect), dans Paramètres → Connexions, désactivés par défaut
 - Workflows : l'historique indique la sortie prise par le job (« Réussi → non conforme ») ; bouton pour copier l'ID d'un média
+- Enregistrements (Ingest et MXL) : « Origine : REC » inscrit d'office dans les métadonnées de la fiche
+- Fiche d'un média : bouton de retour au dossier, fichiers en arborescence avec leur chemin
+- Ingest et MXL : icônes « Lire » et « Ouvrir le média » identiques dans les deux tableaux, même lecteur flottant
 - HTTPS activé ou désactivé dans Paramètres → Connexions, sans redéployer (installation en production)
 - Pare-feu (`scripts/firewall.sh`) : ports MOS ouverts au seul serveur de rédaction (`--newsroom`), fermés s'il n'y en a pas
 - Stockage SMB : un fichier déposé autrement que par SMB sur un NAS récent (Samba 4.22) n'est plus invisible

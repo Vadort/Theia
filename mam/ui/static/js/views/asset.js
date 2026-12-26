@@ -481,10 +481,9 @@ export async function render({ api, state, args, params = {}, main, signal, navi
     const focusedTab = document.activeElement?.getAttribute('role') === 'tab' ? document.activeElement.id : null;
 
     replace(main,
-      h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
-        h('li', {}, h('a', { href: '#/library' }, 'Médias')),
-        folder ? folderPath(state.folders, folder.id).map((f) => h('li', {}, h('a', { href: `#/library?folder=${f.id}` }, f.name))) : null,
-        h('li', {}, h('span', { 'aria-current': 'page' }, asset.title)))),
+      h('a', { class: 'back-link', href: folder ? `#/library?folder=${folder.id}` : '#/library',
+        title: folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : null },
+      icon('back', { size: 16 }), folder ? h('span', {}, `Dossier ${folder.name}`) : h('span', {}, 'Tous les médias')),
       pageHeader(asset.title, rename.control ? rename.control.node : null, statusBadge(asset.status),
         asset.location?.missing_since ? h('span', { class: 'badge badge-error', title: `Fichier absent de « ${asset.location.storage_name} » depuis le scan du ${formatDate(asset.location.missing_since)}` }, 'Haute résolution manquante') : null,
         assetMarks(asset),
@@ -494,8 +493,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       asset.clip ? h('a', { class: 'origin-link', href: `#/assets/${asset.clip.parent_id}?t=${asset.clip.tc_in}`, title: 'Ouvre le média d’origine au début de l’extrait' },
         h('span', { class: 'origin-arrow' }, icon('back', { size: 20 })),
         h('span', {}, h('strong', {}, 'Retour au média d’origine'),
-          h('span', { class: 'origin-detail' }, h('span', {}, 'Extrait'), h('span', { class: 'mono' }, ` ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}`),
-            ' · ', h('span', {}, 'original partagé, jamais recopié')))) : null,
+          h('span', { class: 'origin-detail' }, h('span', {}, 'Extrait'), h('span', { class: 'mono' }, ` ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}`)))) : null,
       toolbar,
       msg,
       archive?.node || null,

@@ -478,6 +478,15 @@ class SourceWorker(threading.Thread):
         return 0
 
 
+def with_rec_mark(items: list | None) -> list:
+    """Métadonnées du média enregistré, avec « Origine : REC » d'office (Ingest et MXL). Une ligne « Origine » saisie
+    dans la planification est gardée : la mention prend alors le nom « Enregistrement »."""
+    items = list(items or [])
+    keys = {str(i.get("key", "")).strip().casefold() for i in items}
+    key = next((k for k in ("Origine", "Enregistrement") if k.casefold() not in keys), None)
+    return [{"key": key, "value": "REC"}, *items] if key else items
+
+
 def _asset_title(r: IngestRecording, started: datetime) -> str:
     """Titre du média : celui de la planification (avec la date : une série reste lisible), sinon source et heure."""
     if r.title:
@@ -720,7 +729,7 @@ class Recorder:
                 log.warning("ingest : envoi du fichier reçu vers le stockage objet impossible ; nouvel essai automatique", extra={"event": "ingest_upload_failed", "action": "si les tentatives s'épuisent : vérifier le stockage objet (MinIO)", "recording_id": str(r.id), "attempts": r.attempts})
                 return False
             asset = Asset(id=r.asset_id, title=_asset_title(r, started),
-                          filename=filename, mime_type=mime, custom_metadata=r.custom_metadata or None,
+                          filename=filename, mime_type=mime, custom_metadata=with_rec_mark(r.custom_metadata),
                           size_bytes=size, storage_key=key, folder_id=folder.id)
             db.add(asset)
             return self._complete(db, r, path)
@@ -751,7 +760,7 @@ class Recorder:
                 pass
             return self._retry_later(db, r, f"écriture sur le stockage réseau impossible : {exc.strerror}")
         started = _aware(r.started_at)
-        db.add(Asset(id=r.asset_id, title=_asset_title(r, started), custom_metadata=r.custom_metadata or None, filename=filename,
+        db.add(Asset(id=r.asset_id, title=_asset_title(r, started), custom_metadata=with_rec_mark(r.custom_metadata), filename=filename,
                      mime_type=mime, size_bytes=size, storage_key=external_key(r.storage_id, rel), folder_id=folder.id,
                      storage_id=r.storage_id, location_path=rel, location_mtime=mtime))
         try:
@@ -760,7 +769,10 @@ class Recorder:
             db.rollback()
             existing = db.scalar(select(Asset).where(Asset.storage_id == r.storage_id, Asset.location_path == rel))
             r = db.get(IngestRecording, r.id)
-            r.asset_id = existing.id if existing else r.asset_id
+            if existing:
+                r.asset_id = existing.id
+                if not existing.custom_metadata:
+                    existing.custom_metadata = with_rec_mark(r.custom_metadata)
             return self._complete(db, r, path)
 
     def _retry_later(self, db: Session, r: IngestRecording, message: str) -> bool:

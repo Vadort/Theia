@@ -49,7 +49,7 @@ Les secrets ont leur propre procédure ([installation.md](installation.md#secret
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un dépôt |
+| `MAX_UPLOAD_BYTES` | 2 Go | taille maximale d'un fichier envoyé (Déposer, nouvelle version, panneaux Adobe, API) ; sans effet sur les stockages et l'ingest |
 | `MINIO_DATA_DIR` | volume Docker | dossier des médias, sur un disque séparé (appartient à l'utilisateur 65532) |
 | `MINIO_MAX_SIZE` | `0` | espace maximal des médias, par exemple `500g` ; 0 : sans limite. À la limite, les nouveaux dépôts sont refusés (507) ; alerte à 80 % |
 | `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` | MinIO fourni | stockage objet |

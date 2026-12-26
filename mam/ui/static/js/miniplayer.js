@@ -1,4 +1,4 @@
-// Lecteur flottant (page Ingest) : petite fenêtre en bas à droite, visible quand la page défile ; agrandie ou réduite d'un
+// Lecteur flottant (pages Ingest et MXL) : petite fenêtre en bas à droite, visible quand la page défile ; agrandie ou réduite d'un
 // clic, fermée par le bouton ou Échap. Un seul à la fois.
 import { h, replace } from './dom.js';
 import { icon } from './icons.js';

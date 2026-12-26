@@ -37,7 +37,7 @@ class Settings:
     s3_secret_key: str = field(default_factory=lambda: _env("S3_SECRET_KEY"))
     s3_bucket: str = field(default_factory=lambda: _env("S3_BUCKET", "media"))
     s3_region: str = field(default_factory=lambda: _env("S3_REGION", "us-east-1"))
-    max_upload_bytes: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))))
+    max_upload_bytes: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_BYTES", str(2 * 1024 ** 3))))
     # Espace maximal des médias dans le stockage objet (MinIO), ex. 500g ou 2t ; 0 : sans limite (mam.object_quota).
     minio_max_bytes: int = field(default_factory=lambda: parse_size(_env("MINIO_MAX_SIZE", "0")))
     task_max_retries: int = field(default_factory=lambda: int(_env("TASK_MAX_RETRIES", "3")))

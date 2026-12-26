@@ -278,7 +278,8 @@ Jamais public. Volume `mam_miniodata`, ou un disque à part (`MINIO_DATA_DIR`).
 ### traefik
 
 En Swarm de production : l'entrée HTTPS. Redirige HTTP vers HTTPS, porte le certificat et répartit les requêtes entre les API
-([deployment.md](deployment.md#production-en-https)).
+([deployment.md](deployment.md#production-en-https)). Il relit auprès de l'API, toutes les 5 s, le réglage qui
+[active ou désactive HTTPS](deployment.md#activer-ou-désactiver-https).
 
 ### Logs et supervision
 
@@ -327,7 +328,7 @@ Ces pannes ont été essayées pour de vrai : [scripts/pannes/RESULTS.md](../scr
 | Port | Service | Pour |
 |---|---|---|
 | 8000/tcp | `api` | interface et API (Compose) |
-| 80, 443/tcp | `traefik` | interface et API en HTTPS (Swarm) |
+| 80, 443/tcp | `traefik` | interface et API en HTTPS (Swarm) ; 80 : renvoi vers HTTPS, ou accès direct si HTTPS est désactivé |
 | 3000/tcp | Grafana | supervision (Swarm : par `traefik`) |
 | 9000-9003/udp | `ingest` | flux SRT |
 | 1935-1938/tcp | `ingest` | flux RTMP et RTMPS |

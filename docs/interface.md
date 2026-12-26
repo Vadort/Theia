@@ -264,13 +264,19 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | **Compte d'entreprise** (administrateurs) | connexion OpenID Connect, désactivée par défaut ([access-control.md](access-control.md#compte-dentreprise-openid-connect)) |
 | **HTTPS** (administrateurs) | activé, ou désactivé : Theia répond alors aussi en `http://` ([deployment.md](deployment.md#activer-ou-désactiver-https)) |
 | **Suppression des jobs** | durée de conservation des jobs de workflow et des autres jobs (0 : toujours) ; les fichiers des médias restent |
+| **Champs de métadonnées** | champs de la fiche : nom, type, valeurs proposées |
+| **Profils d'encodage** | réglages de la brique « Transcoder », réutilisables ([workflows.md](workflows.md)) |
+| **Conventions de nommage** | modèles de titre de la brique « Renommer selon une convention » |
+| **Boucles de workflows** | arrêt des workflows qui se relancent entre eux |
+| **Logos** | images de la brique « Incrustation » |
+| **Hôtes d'API** | serveurs que la brique « Appel d'API » peut joindre |
 | **TAMS** | activer l'API en lecture seule, garder les segments des directs ([api.md](api.md#tams)) |
 | **Format pivot** | profil et génération automatique ([media-processing.md](media-processing.md#format-pivot)) |
 | **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, modèle du GPU, accélérations réellement vérifiées et bouton **Revérifier** |
 | **Variables** | valeurs fixes `{const.nom}` des workflows |
 | **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; bouton **Tester** |
 | **Notifications** | canaux et alertes envoyés aux administrateurs ([observability.md](observability.md#alertes)) |
-| **Sauvegardes** | copies de la base et restauration ([installation.md](installation.md#sauvegarde-et-restauration)) |
+| **Sauvegardes de la base** | copies de la base et restauration ([installation.md](installation.md#sauvegarde-et-restauration)) |
 | **Intégrité des médias** (administrateurs) | fichiers abîmés, disparus ou illisibles : **Relire**, ou **Accepter** le contenu actuel |
 | **Outils** | liens vers Grafana, Traefik et la documentation de l'API, s'ils sont installés |
 

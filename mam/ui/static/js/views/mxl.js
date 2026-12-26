@@ -5,6 +5,7 @@
 // et journalisation sont faits par l'API.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace,
   stateBox } from '../dom.js';
+import { assetPlayer, openIcon, playIcon } from '../assetplayer.js';
 import { copyText } from '../copy.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
@@ -282,6 +283,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
   let changing = null;                                 // { target, started, host }
   let selected = params.flow || null;                  // flux choisi (fiche détaillée)
   let recordings = [];
+  let player = null;                                                   // lecteur flottant d'un enregistrement terminé
+  const playerHost = h('div');
   let storages = [];                                   // destinations possibles (mêmes règles que l'ingest SRT)
   api.storages(signal).then((d) => { storages = d.items || []; if (!detailHost.contains(document.activeElement)) drawDetail(); }).catch(() => {});
   let watching = null;                                 // lecteur ouvert : { flow, panel, session? }
@@ -794,7 +797,14 @@ export async function render({ api, main, signal, state: appState, params = {} }
   }
 
   // Enregistrements MXL ----------------------------------------------------------------------------------------
+  function closePlayer() { player?.panel.destroy(); player = null; replace(playerHost); }
+  function openPlayer(r) {
+    closePlayer();
+    player = { id: r.asset_id, panel: assetPlayer({ api, signal, host: playerHost, assetId: r.asset_id, title: r.name,
+      onClose: () => { closePlayer(); recHost.querySelector(`[data-key="play-${r.asset_id}"]`)?.focus(); } }) };
+  }
   function drawRecordings() {
+    const focused = recHost.contains(document.activeElement) ? document.activeElement.dataset.key : null;   // actualisation : focus gardé
     replace(recHost, h('h2', { id: 'h-mxl-recs' }, 'Enregistrements MXL'),
       recordings.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
         h('thead', {}, h('tr', {}, ['Flux', 'Domaine', 'État', 'Destination', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
@@ -804,11 +814,14 @@ export async function render({ api, main, signal, state: appState, params = {} }
             h('td', {}, destText(r)),
             h('td', {}, r.started_at ? formatDate(r.started_at) : '—'), h('td', {}, r.duration_seconds ? formatDuration(r.duration_seconds) : '—'),
             h('td', {}, r.bytes_received ? formatBytes(r.bytes_received) : '—'),
-            h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir') : '—'),
+            h('td', {}, r.asset_id ? h('div', { class: 'media-actions' },
+              playIcon({ 'data-key': `play-${r.asset_id}`, 'aria-pressed': player?.id === r.asset_id ? 'true' : 'false', onclick: () => openPlayer(r) }),
+              openIcon(r.asset_id, { 'data-key': `open-${r.asset_id}` })) : '—'),
             h('td', {}, ['starting', 'recording'].includes(r.state) ? h('button', { type: 'button', class: 'btn btn-small requires-online',
               onclick: async (e) => { busy(e.currentTarget, true, 'Arrêt…'); try { await api.mxlStopRecording(r.source_id); await tick(true); } catch (err) { formMessage(msg, 'error', `Arrêt impossible : ${err.message}`); } } }, 'Arrêter') : null));
         }))))
         : h('p', { class: 'help' }, 'Aucun enregistrement MXL pour l’instant : choisissez un flux vidéo, puis « Démarrer l’enregistrement ».'));
+    if (focused) recHost.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   // Actualisation -----------------------------------------------------------------------------------------
@@ -836,8 +849,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
     timer = setTimeout(() => tick(false), changing || fast ? 1500 : 5000);
   }
 
-  replace(main, header(), intro, activeHost, flowsHost, liveHost, recHost, domainsHost);
+  replace(main, header(), intro, activeHost, flowsHost, liveHost, recHost, domainsHost, playerHost);
   drawActive(); drawDomains(); drawFlows(); drawDetail(); drawRecordings();
   tick(false);
-  return () => { clearTimeout(timer); if (watching) { if (watching.session) api.mxlStopLive(watching.session).catch(() => {}); clearTimeout(watching.poll); watching.panel.destroy(); } };
+  return () => { clearTimeout(timer); closePlayer(); if (watching) { if (watching.session) api.mxlStopLive(watching.session).catch(() => {}); clearTimeout(watching.poll); watching.panel.destroy(); } };
 }

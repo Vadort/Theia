@@ -107,7 +107,8 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
                            point d'entrée (80 → 443) ; overlay chiffré. Grafana sur grafana.HÔTE (--grafana-host).
                            Sans --tls-cert : certificat signé par une autorité locale (secrets/tls/ca.pem, à importer
                            dans les navigateurs), renouvelé automatiquement. Choix mémorisé (--no-https : retour au
-                           HTTP sur le port --api-port). Le nom doit pointer vers le manager (DNS ou /etc/hosts)
+                           HTTP sur le port --api-port). HTTP accepté aussi, sans réinstaller :
+                           Paramètres → Connexions → HTTPS. Le nom doit pointer vers le manager (DNS ou /etc/hosts)
   --grafana-host HÔTE      nom HTTPS de Grafana (défaut : grafana.HÔTE de --https)
   --https-ip IP[,IP]|auto|off
                            production : accès AUSSI par adresse IP (https://IP pour Theia, https://IP:3000 pour

@@ -167,6 +167,7 @@ def test_stream_recorded_then_published_as_asset(env):
     assert r.status == "completed" and r.local_path is None
     with Session() as s:
         asset = s.get(Asset, r.asset_id)
+        assert asset.custom_metadata == [{"key": "Origine", "value": "REC"}]
         assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 3 * len(CHUNK)
         assert asset.title.startswith("Plateau A — ") and asset.filename.startswith("plateau-a-") and asset.filename.endswith(".ts")
     assert storage.objects[f"originals/{r.asset_id}"][0] == CHUNK * 3
@@ -691,7 +692,8 @@ def test_scheduled_slot_recorded_with_title_metadata_then_ends(env):
     assert rec.finalize_pending() == 1
     with Session() as s:
         asset = s.get(Asset, recordings(Session)[0].asset_id)
-        assert asset.title.startswith("JT 13h — ") and asset.custom_metadata == [{"key": "Émission", "value": "Le 13h"}]
+        assert asset.title.startswith("JT 13h — ") and asset.custom_metadata == [
+            {"key": "Origine", "value": "REC"}, {"key": "Émission", "value": "Le 13h"}]
 
 
 def test_stop_during_slot_skips_occurrence(env):
@@ -761,3 +763,12 @@ def test_startup_waits_for_postgres_instead_of_exiting(monkeypatch):
     stopped = threading.Event()
     stopped.set()
     assert rec._recover_when_db_ready(stopped) == 0                     # arrêt demandé : pas d'attente sans fin
+
+
+def test_rec_mark_is_always_written_and_never_replaces_a_typed_origin():
+    from mam.ingest.recorder import with_rec_mark
+    rec = {"key": "Origine", "value": "REC"}
+    assert with_rec_mark(None) == with_rec_mark([]) == [rec]
+    typed = [{"key": "origine ", "value": "Agence"}]
+    assert with_rec_mark(typed) == [{"key": "Enregistrement", "value": "REC"}, *typed]
+    assert len(typed) == 1                                        # la planification n'est pas modifiée

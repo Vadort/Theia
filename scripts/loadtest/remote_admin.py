@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, update
 
 from mam.auth import Principal, hash_password
 from mam.db import get_session
-from mam.models import (ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
+from mam.models import (ActivityEvent, ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
                         IngestSource, User, UserSession, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep)
 from mam.storage import get_storage
 
@@ -161,6 +161,17 @@ with get_session() as db:
                 else:
                     report["skipped"].append(f"folder {f.id}")
             db.commit()
+        # 5 bis. Travaux média devenus orphelins : le test supprime ses workflows par l'API avant cette purge, le lien avec
+        #    l'exécution est alors déjà perdu. Seulement ceux créés pendant le test, terminés, sans exécution ni média.
+        from mam.workflows.engine import sweep_work_files
+        sweep_work_files(get_session, 0, storage=st, max_batches=1000)
+        report["media_jobs"] += db.execute(delete(WorkflowMediaJob).where(
+            WorkflowMediaJob.created_at >= since, WorkflowMediaJob.run_id.is_(None), WorkflowMediaJob.asset_id.is_(None),
+            WorkflowMediaJob.cleaned.is_(True), WorkflowMediaJob.status.in_(("done", "failed", "cancelled")))).rowcount
+        # Heures du test retirées des statistiques d'activité (mam.activity_stats les y recopie toutes les 10 min).
+        if folder is not None:
+            report["activity"] = db.execute(delete(ActivityEvent).where(ActivityEvent.folder_id == folder.id)).rowcount
+        db.commit()
         # 6. Dossier de test (vide)
         if folder is not None and folder.created_at >= since:
             db.execute(delete(FolderGrant).where(FolderGrant.folder_id == folder.id))
