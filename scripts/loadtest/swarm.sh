@@ -14,6 +14,9 @@
 # - --long-media N : N médias de 30 min parmi --media (un job de workflow chacun) ; --upload-span S : dépôts étalés sur S secondes.
 # - --media-mix D1,D2… : durées (s) données tour à tour aux médias qui ne sont pas longs ; remplace --media-seconds pour eux.
 # - --wf-masters (avec --workflows) : chaque format de « Fichier maître », « Assembler » et une EDL, un job à la fois.
+#   Un serveur SFTP jetable (conteneur sur ce manager, port 2222) reçoit les paquets livrés et sert de watch folder distant ;
+#   sa destination « LOADTEST SFTP » est retirée de Paramètres à la fin. --wf-teletext FICHIER.ts : extraction du Teletext.
+#   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
 # - --folders N : N dossiers de test (LOADTEST et ses rubriques), médias répartis et décrits (métadonnées),
 #   recherches par métadonnées.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
@@ -33,7 +36,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --long-media) LONG=$2; shift ;; --media-mix) MIX=$2; shift ;; --upload-span) UPSPAN=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -223,11 +226,21 @@ SCEN+=(--long-media "${LONG:-0}" --upload-span "${UPSPAN:-0}")
 [ -n "${MIX:-}" ] && SCEN+=(--media-mix "$MIX")
 [ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur
 [ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}" ${WF_MASTERS:+--wf-masters})
+SFTP_PW=""
+if [ -n "${WF_MASTERS:-}" ]; then
+  SFTP_PW=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+  if SFTP_USERS="theia:$SFTP_PW:::depot" docker run -d --rm --label mamload-gen=1 --name mamload-sftp -e SFTP_USERS -p "$SELF_ADDR:2222:22" atmoz/sftp:latest >/dev/null; then
+    SCEN+=(--wf-sftp "$SELF_ADDR:2222")
+  else log "ATTENTION serveur SFTP de test non démarré : livraison et watch folder distant écartés"; fi
+  [ -z "${WF_CASES:-}" ] || SCEN+=(--wf-cases "$WF_CASES")
+  [ -z "${WF_TELETEXT:-}" ] || SCEN+=(--wf-teletext "$WF_TELETEXT")
+fi
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
-LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
+LOADTEST_SFTP_PW="$SFTP_PW" LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
   python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$BASE_HOST" ${CACERT:+--cacert "$CACERT"} --srt-host "$INGEST_NODE" \
   --preset "$OUT/preset.json" --out "$OUT" "${SCEN[@]}" 2>&1 | tee -a "$OUT/run.log"
 T_END=$(date +%s)
+[ -z "$SFTP_PW" ] || docker exec mamload-sftp sh -c "cd /home/theia/depot && find . -type f | sort | xargs -r -d '\n' ls -l" > "$OUT/sftp.txt" 2>/dev/null || true
 
 # --- 5. Latences côté serveur (Prometheus) et journaux ----------------------------------------------------------
 RANGE=$((T_END - T_START))

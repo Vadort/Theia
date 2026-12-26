@@ -237,10 +237,10 @@ def _await_proxy(ctx: StepContext, asset) -> None:
     raise Postpone(ctx.now + timedelta(seconds=PROXY_WAIT_SECONDS), out, status="running")
 
 
-def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict:
+def source_file(ctx: StepContext, source: str, media_only: bool = False, packages: bool = False) -> dict:
     """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}. `media_only` : « le dernier
     fichier produit » ignore les fichiers qui ne sont pas des médias (une transcription terminée juste avant, sur une
-    branche parallèle, donnait un .srt à une conversion vidéo)."""
+    branche parallèle, donnait un .srt à une conversion vidéo) ; `packages` : sauf un paquet IMF, DCP ou Avid."""
     asset = _require_asset(ctx)
     if source == "original":
         from mam.storage_refs import archived_reason
@@ -260,10 +260,16 @@ def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict
     steps = ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id),
                                                       WorkflowStep.status == "succeeded")
                            .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.position.desc()))
+    package = False
     for step in steps:
         f = (step.output or {}).get("file")
-        if isinstance(f, dict) and f.get("key") and not (media_only and (f.get("ext") or "").lower() in NON_MEDIA_EXTS):
-            return f
+        if isinstance(f, dict) and f.get("key"):
+            if not media_only or (f.get("ext") or "").lower() not in NON_MEDIA_EXTS or (packages and f.get("package")):
+                return f
+            package = package or bool(f.get("package"))
+    if package:
+        raise BrickError("le fichier produit avant cette brique est un paquet de plusieurs fichiers (IMF, DCP ou Avid) : seules « Déposer », "
+                         "« Livrer » et « Empreinte » le prennent ; pour les autres, choisissez l'original")
     if media_only:
         raise BrickError("aucun fichier média produit avant cette brique : placez un traitement avant, ou choisissez l'original")
     raise BrickError("aucun fichier produit avant cette brique : placez un « Transcoder » avant, ou choisissez l'original")
@@ -779,7 +785,7 @@ def package_of(f: dict, name: str) -> dict:
 def _deposit_result(r: dict, storage_id: str) -> dict:
     paths = [f.get("path") for f in r.get("files") or [r]]
     return {"deposited": True, "storage": r.get("storage"), "storage_id": storage_id, "path": r.get("path"), "size": r.get("size"),
-            "paths": paths, "message": f"{r.get('storage')} › {' + '.join(str(x) for x in paths)}"}
+            **({"count": r["count"]} if r.get("count") else {}), "paths": paths, "message": f"{r.get('storage')} › {' + '.join(str(x) for x in paths)}"}
 
 
 def _validate_deposit(db: Session, principal: Principal, params: dict) -> dict:

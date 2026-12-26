@@ -358,7 +358,7 @@ côté de l'original** : `film.mxf` → `film.srt`.
 | **Silences, noirs et figés** | défauts plus longs que la durée tolérée (2 s) |
 | **PSE (flashs)** | **indicatif** : ni Harding, ni ITU-R BT.1702 ; image réduite par moyenne, puis image entière si le résultat est proche du seuil |
 | **Texte à l'image (OCR)** | lit synthés et titres (Tesseract, français et anglais) ; 10 à 25 min de processeur |
-| **Empreinte (fixité)** | MD5, SHA-1, SHA-256 ou xxHash64 ; calcule ou compare à une valeur |
+| **Empreinte (fixité)** | MD5, SHA-1, SHA-256 ou xxHash64 ; calcule ou compare à une valeur ; pour un paquet IMF, DCP ou Avid : empreinte de son archive ZIP |
 | **Rapport** | PDF ou HTML de tout le job, joint au média |
 
 Le détail de chaque contrôle se télécharge dans le job (**Rapport (.txt)**).

@@ -280,11 +280,13 @@ def _validate_checksum(db: Session, principal: Principal, params: dict) -> dict:
 
 def _checksum_source(ctx: StepContext, source: str) -> dict:
     if source != "deposit":
-        return media_source(ctx, source)
+        return source_file(ctx, source, media_only=True, packages=True)     # paquet IMF, DCP ou Avid : empreinte de son archive ZIP
     from mam.storages.files import external_key
     for step in _done_steps(ctx):
         out = step.output or {}
         if step.brick == "media.deposit" and out.get("storage_id") and out.get("path"):
+            if out.get("count"):
+                raise BrickError("le dernier dépôt est un paquet de plusieurs fichiers (IMF, DCP ou Avid) : placez « Empreinte » avant « Déposer »")
             return {"key": external_key(uuid.UUID(out["storage_id"]), out["path"]), "size": out.get("size"),
                     "label": f"{out.get('storage')} › {out.get('path')}"}
     raise BrickError("aucun fichier déposé avant cette brique : placez une brique « Déposer » avant")
@@ -297,7 +299,7 @@ def _run_checksum(ctx: StepContext) -> dict:
     if (ctx.output or {}).get("media_job") is None:
         src = _checksum_source(ctx, p.get("source", "original"))
         await_job(ctx, "checksum", {"source_key": src["key"], "size": src.get("size"), "algo": p.get("algo", "md5")},
-                  {"source": src.get("label")})
+                  {"source": f"{src.get('label')} (archive ZIP du paquet)" if src.get("package") else src.get("label")})
     job = await_job(ctx, "checksum", {})
     c = dict((job.result or {}).get("checksum") or {})
     c["algo_label"] = dops.HASH_ALGOS[c.get("algo", "md5")].split(" ")[0]

@@ -190,6 +190,25 @@ def test_package_deposited_as_a_folder(media_world):  # noqa: F811
         r._deposit(uuid.uuid4(), params)
 
 
+def test_package_is_taken_by_checksum_only(monkeypatch):
+    """Constaté en charge : « Empreinte » après un IMF, un DCP ou un Avid échouait avec « aucun fichier média produit »."""
+    from types import SimpleNamespace
+
+    from mam.workflows import delivery_bricks, media_bricks
+    from mam.workflows.bricks import BrickError
+    monkeypatch.setattr(media_bricks, "_require_asset", lambda ctx: None)
+    pack = {"key": "workflow/x.zip", "ext": "zip", "size": 3, "label": "IMF", "package": {"folder": "Film", "files": 6}}
+    steps = [SimpleNamespace(output={"file": {"key": "workflow/r.txt", "ext": "txt"}}), SimpleNamespace(output={"file": pack})]
+    ctx = SimpleNamespace(run_id=str(uuid.uuid4()), db=SimpleNamespace(scalars=lambda q: steps))
+    assert delivery_bricks._checksum_source(ctx, "last") == pack
+    with pytest.raises(BrickError, match="paquet de plusieurs fichiers"):
+        media_bricks.source_file(ctx, "last", media_only=True)
+    steps[:] = [SimpleNamespace(brick="media.deposit", output={"storage_id": str(uuid.uuid4()), "path": "Film", "count": 6})]
+    monkeypatch.setattr(delivery_bricks, "_done_steps", lambda ctx: steps)
+    with pytest.raises(BrickError, match="avant « Déposer »"):
+        delivery_bricks._checksum_source(ctx, "deposit")
+
+
 def test_package_delivered_file_by_file(media_world, tmp_path):  # noqa: F811
     client, Session, h, ids, storage, base, runner, *_ = media_world
 

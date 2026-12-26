@@ -46,6 +46,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import zipfile
 
 P = argparse.ArgumentParser()
 P.add_argument("--base", required=True)
@@ -63,6 +64,9 @@ P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique
 P.add_argument("--wf-subclips", type=float, default=0.33, help="part des jobs de workflow lancés sur un subclip (0 à 1)")
 P.add_argument("--wf-drain", type=int, default=900, help="secondes laissées aux jobs de workflow en cours après la charge")
 P.add_argument("--wf-masters", action="store_true", help="fichiers maîtres, Assembler, EDL et sous-titres broadcast, un job à la fois, à côté des autres")
+P.add_argument("--wf-cases", default="", help="--wf-masters : seulement les cas dont le nom correspond à cette expression, un seul tour")
+P.add_argument("--wf-sftp", default="", help="HÔTE:PORT d'un serveur SFTP de test (posé par swarm.sh) : livraison des paquets et watch folder distant")
+P.add_argument("--wf-teletext", default="", help="MPEG-TS avec sous-titres Teletext, pour leur extraction")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -969,14 +973,104 @@ def master_cases(clips: list) -> list:
     """(nom, briques après le déclencheur, média de départ) : clips = [(id, ID court)] de médias de 10 s."""
     first, codes = clips[0][0], [c[1] for c in clips]
     out = [(f, [("media.master", {"format": f, **(AS11_META if f == "as11_dpp" else {})}), ("media.checksum", {"source": "last", "algo": "md5", "mode": "compute"})], first)
-           for f in ("avci100", "avci50", "as11_dpp", "avid_dnxhd120", "avid_avci100", "j2k", "imf", "dcp")]
+           for f in ("avci100", "avci50", "as11_dpp", "avid_avci100", "j2k", *(() if SFTP_TARGET else ("avid_dnxhd120", "imf", "dcp")))]
+    known, out = out, []                                    # les plus longs, déjà mesurés, à la fin du tour
+    md5 = ("media.checksum", {"source": "last", "algo": "md5", "mode": "compute"})
     out.append(("avci100 comparé", [("media.master", {"format": "avci100", "scan": "progressive"}), ("media.compare", {"mode": "visual", "ssim_min": 0.9})], first))
     for fmt in ("prores", "dnxhr", "h264", "xdcam"):
         out.append((f"assembler {fmt}", [("media.assemble", {"mode": "list", "assets": " ".join(codes[1:3]), "gap": 1, "format": fmt}),
                                          ("media.qc", {"source": "last"})], first))
     events = "".join(f"{n:03d}  AX       V     C        00:00:0{n}:00 00:00:0{n + 2}:00 01:00:0{2 * (n - 1)}:00 01:00:0{2 * n}:00\n* FROM CLIP NAME: {code}\n\n"
                      for n, code in enumerate(codes[:3], 1))
-    return [*out, ("assembler EDL", ("edl", "TITLE: LOADTEST\nFCM: NON-DROP FRAME\n\n" + events), None), ("sous-titres STL, SCC, TTML", ("srt", SRT), None)]
+    if SFTP_TARGET:                                         # paquets livrés dans un dossier ; « entrees » est surveillé par un autre workflow
+        send = lambda sub: ("delivery.send", {"target_id": SFTP_TARGET, "source": "last", "subdir": sub, "conflict": "replace"})   # noqa: E731
+        out += [("livrer IMF", [("media.master", {"format": "imf"}), md5, send("imf")], first),
+                ("livrer DCP", [("media.master", {"format": "dcp"}), md5, send("dcp")], first),
+                ("livrer Avid", [("media.master", {"format": "avid_dnxhd120"}), md5, send("Avid MediaFiles/MXF/1")], first),
+                ("livrer vers le watch folder", [("media.master", {"format": "avci50"}), send("entrees")], clips[1][0])]
+    if A.wf_teletext:
+        out.insert(0, ("Teletext vers STL", ("ts", A.wf_teletext), None))
+    out.insert(0, ("LUT .ale sur un projet", ("ale", ""), None))
+    return [("assembler EDL", ("edl", "TITLE: LOADTEST\nFCM: NON-DROP FRAME\n\n" + events), None), ("sous-titres STL, SCC, TTML", ("srt", SRT), None), *out, *known]
+
+
+def sftp_target(c):
+    """Destination « LOADTEST » ajoutée aux destinations en place (secrets des autres conservés), puis workflow qui surveille « entrees »."""
+    global SFTP_TARGET
+    host, port = A.wf_sftp.rsplit(":", 1)
+    mine = {"id": "loadtest", "name": "LOADTEST SFTP", "kind": "sftp", "host": host, "port": int(port), "username": "theia", "secret": os.environ["LOADTEST_SFTP_PW"],
+            "base_path": "/depot"}
+    st, cur = c.json("GET", "/settings/delivery-targets")
+    assert st == 200, (st, cur)
+    others = [{k: v for k, v in t.items() if k not in ("secret_set", "used_by")} for t in cur["items"] if t["id"] != "loadtest"]
+    st, r = c.json("PUT", "/settings/delivery-targets", {"items": [*others, mine]})
+    assert st == 200, (st, r)
+    TARGET_SET.append(others)
+    st, r = c.json("POST", "/settings/delivery-targets/loadtest/test")
+    mine["host_key"] = r.get("host_key")
+    st, r = c.json("PUT", "/settings/delivery-targets", {"items": [*others, mine]})
+    st, r = c.json("POST", "/settings/delivery-targets/loadtest/test")
+    master_rows.append({"case": "destination SFTP : tester", "status": "succeeded" if r.get("ok") else "failed", "message": r.get("message")})
+    if not r.get("ok"):
+        return None
+    SFTP_TARGET = "loadtest"
+    st, wf = c.json("POST", "/workflows", {"name": f"LOADTEST watch SFTP {secrets.token_hex(2)}", "description": "", "enabled": True, "graph": {
+        "nodes": [_n("t", "folder.watch", 0, 0, place="remote", target_id="loadtest", path="entrees", stable_seconds=10, interval_seconds=30, target="object",
+                     folder_id=FOLDER, sidecar="none"), _n("c", "media.checksum", 200, 0, source="original", algo="md5", mode="compute"), _n("e", "end", 400, 0, outcome="success")],
+        "edges": [_e("t", "c"), _e("c", "e")]}})
+    if st != 201:
+        master_rows.append({"case": "watch folder SFTP", "status": f"workflow refusé ({st})", "error": str(wf)[:300]})
+        return None
+    CREATED["workflows"].append(wf["id"])
+    save_created()
+    return wf["id"]
+
+
+def sftp_done(c, watch):
+    """Jobs du watch folder relevés ; workflow puis destination retirés, les autres destinations inchangées."""
+    if watch:
+        st, runs = c.json("GET", f"/workflow-runs?workflow_id={watch}&limit=50")
+        for r in (runs.get("items") or []) if st == 200 else []:
+            master_rows.append({"case": "watch folder SFTP", "status": r["status"], "message": (r.get("asset") or {}).get("title") or r.get("asset_title")})
+        if st != 200 or not runs.get("items"):
+            master_rows.append({"case": "watch folder SFTP", "status": "aucun job" if st == 200 else f"http {st}"})
+        for _ in range(12):
+            if c.request("DELETE", f"/workflows/{watch}")[0] in (204, 404):
+                break
+            time.sleep(5)
+    if TARGET_SET:
+        st, cur = c.json("GET", "/settings/delivery-targets")
+        keep = [{k: v for k, v in t.items() if k not in ("secret_set", "used_by")} for t in cur["items"] if t["id"] != "loadtest"]
+        for _ in range(12):
+            st, r = c.json("PUT", "/settings/delivery-targets", {"items": keep})
+            if st == 200:
+                break
+            time.sleep(5)
+        log(f"destination SFTP de test retirée ({st}), {len(keep)} autre(s) en place")
+
+
+def ale_case(c, turn: int) -> dict:
+    """Projet Resolve d'essai et liste de plans Avid (.ale) jointe comme une LUT, puis relue."""
+    project = os.path.join(WORK, f"loadtest-{turn}.drp")
+    with zipfile.ZipFile(project, "w") as z:
+        z.writestr("project.xml", "<Project/>")
+    ale = os.path.join(WORK, f"loadtest-{turn}.ale")
+    with open(ale, "w") as f:
+        f.write("Heading\nFIELD_DELIM\tTABS\nVIDEO_FORMAT\t1080\nFPS\t25\n\nColumn\nName\tTracks\tStart\tEnd\n\nData\nPLAN1\tV\t01:00:00:00\t01:00:05:00\n")
+    body, ctype = multipart({"title": f"LOADTEST projet {turn}", "folder_id": FOLDER}, "file", project)
+    st, raw = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype, "Content-Length": str(body.length)}, timeout=60)
+    if st != 201:
+        return {"status": f"projet refusé ({st})", "error": raw[:200].decode(errors="replace")}
+    pid = json.loads(raw)["id"]
+    CREATED["assets"].append(pid)
+    save_created()
+    body, ctype = multipart({}, "file", ale)
+    st, raw = c.request("POST", f"/assets/{pid}/luts", body=body, headers={"Content-Type": ctype, "Content-Length": str(body.length)}, timeout=60)
+    ok, listed = st == 201, c.json("GET", f"/assets/{pid}/attachments")
+    return {"status": "succeeded" if ok and ".ale" in json.dumps(listed[1]) else "failed", "message": f"LUT {st}", "error": None if ok else raw[:200].decode(errors="replace")}
+
+
+SFTP_TARGET, TARGET_SET = "", []
 
 
 def master_load():
@@ -996,17 +1090,27 @@ def master_load():
     if len(clips) < 3:
         log("fichiers maîtres : moins de 3 médias de 10 s, scénario écarté")
         return
+    watch = None
+    if A.wf_sftp:
+        try:
+            watch = sftp_target(c)
+        except (AssertionError, OSError, KeyError) as exc:
+            master_rows.append({"case": "destination SFTP : tester", "status": "failed", "error": str(exc)[:300]})
     turn = 0
     while time.monotonic() < END and not halted() and not stopped():
         turn += 1
-        for name, bricks, aid in master_cases(clips):
+        for name, bricks, aid in [x for x in master_cases(clips) if re.search(A.wf_cases, x[0])]:
             if time.monotonic() > END or halted() or stopped():
                 break
             if aid is None:                                 # l'EDL ou les sous-titres sont déposés comme un média, puis donnés au workflow
                 kind, text = bricks
-                path = os.path.join(WORK, f"loadtest-{turn}.{kind}")
-                with open(path, "w") as f:
-                    f.write(text)
+                if kind == "ale":
+                    master_rows.append({"case": name, "turn": turn, **ale_case(c, turn)})
+                    continue
+                path = text if kind == "ts" else os.path.join(WORK, f"loadtest-{turn}.{kind}")
+                if kind != "ts":
+                    with open(path, "w") as f:
+                        f.write(text)
                 body, ctype = multipart({"title": f"LOADTEST {kind} {turn}", "folder_id": FOLDER}, "file", path)
                 st, raw = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype, "Content-Length": str(body.length)}, timeout=120)
                 if st != 201:
@@ -1016,17 +1120,23 @@ def master_load():
                 CREATED["assets"].append(up["id"])
                 save_created()
                 if kind == "edl":
-                    aid, bricks = up["id"], [("media.assemble", {"mode": "edl", "format": "prores"}), ("media.qc", {"source": "last"})]
+                    aid, bricks = up["id"], [("media.assemble", {"mode": "edl", "format": "h264"}), ("media.qc", {"source": "last"})]
+                elif kind == "ts":
+                    for _ in range(60):                     # attendre l'analyse du fichier
+                        if c.json("GET", f"/assets/{up['id']}")[1].get("status") in ("indexed", "failed"):
+                            break
+                        time.sleep(3)
+                    aid, bricks = up["id"], [("media.subtitles", {"mode": "convert", "sub_source": "video", "format": f}) for f in ("srt", "stl")]
                 else:
                     aid, bricks = clips[0][0], [("media.subtitles", {"mode": "convert", "sub_source": "asset", "sub_asset": up["id"], "format": f}) for f in ("stl", "scc", "ttml")]
-            nodes = [_n("t", "manual", 0, 0), *(_n(f"b{i}", b, 200 * i, 0, **p) for i, (b, p) in enumerate(bricks, 1)), _n("e", "end", 200 * len(bricks) + 200, 0, outcome="success")]
+            chain = [_n("t", "manual", 0, 0), *(_n(f"b{i}", b, 200 * i, 0, **p) for i, (b, p) in enumerate(bricks, 1)), _n("e", "end", 200 * len(bricks) + 200, 0, outcome="success")]
             ports = {"media.compare": ("same", "different"), "media.qc": ("pass", "fail")}
-            edges = [_e("t", "b1"), *(_e(f"b{i}", f"b{i + 1}" if i < len(bricks) else "e", port) for i, (b, _) in enumerate(bricks, 1) for port in ports.get(b, ("out",)))]
+            links = [_e("t", "b1"), *(_e(f"b{i}", f"b{i + 1}" if i < len(bricks) else "e", port) for i, (b, _) in enumerate(bricks, 1) for port in ports.get(b, ("out",)))]
             row = {"case": name, "turn": turn, "started": round(time.monotonic() - T0, 1)}
             master_rows.append(row)
             try:
                 st, wf = c.json("POST", "/workflows", {"name": f"LOADTEST {name} {turn} {secrets.token_hex(2)}", "description": "", "enabled": True,
-                                                       "graph": {"nodes": nodes, "edges": edges}})
+                                                       "graph": {"nodes": chain, "edges": links}})
                 if st != 201:
                     row.update(status=f"workflow refusé ({st})", error=str(wf)[:300])
                     continue
@@ -1037,6 +1147,7 @@ def master_load():
                     row.update(status=f"lancement refusé ({st})", error=str(r)[:300])
                     continue
                 rid, limit = r["id"], time.monotonic() + 1500
+                c.json("PATCH", f"/workflow-runs/{rid}", {"priority": "urgent"})   # la file de la charge ne doit pas retarder les cas
                 while time.monotonic() < limit and not stopped():
                     time.sleep(3)
                     try:
@@ -1058,6 +1169,11 @@ def master_load():
                     time.sleep(3)
             except OSError as exc:
                 row.update(status="réseau", error=str(exc)[:200])
+        if A.wf_cases:
+            if watch:
+                time.sleep(90)                              # dernier fichier livré : vu, stable, importé
+            break
+    sftp_done(c, watch)
     log(f"fichiers maîtres : {len(master_rows)} job(s), {sum(r.get('status') == 'succeeded' for r in master_rows)} réussi(s), {turn} tour(s)")
 
 

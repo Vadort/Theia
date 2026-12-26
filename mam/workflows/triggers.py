@@ -362,6 +362,7 @@ class WatchFolders:
         self.session = runner.session
         self.clock = clock
         self._last: dict[str, datetime] = {}
+        self._down: dict[str, str] = {}                    # serveur illisible déjà signalé : une ligne par cause, pas une par passage
         # Fichiers d'accompagnement vus, par workflow : {chemin : (taille, date, vu ainsi depuis)}
         self._sidecars: dict[uuid.UUID, dict[str, tuple[int, float, datetime]]] = {}
 
@@ -428,10 +429,15 @@ class WatchFolders:
                 try:
                     found = source.files(p["path"], deep, exts)
                 except (source.transfer.TransferError, ConnectionError, OSError, EOFError) as exc:
-                    log.warning("watch folder : serveur « %s » illisible : %s", source.t.get("name"), exc,
-                                extra={"event": "workflow_watch_source_down", "workflow_id": str(wf_id),
-                                       "action": "Paramètres → Destinations → Tester"})
+                    if self._down.get(str(wf_id)) != str(exc):
+                        self._down[str(wf_id)] = str(exc)
+                        log.warning("watch folder : serveur « %s » illisible : %s", source.t.get("name"), exc,
+                                    extra={"event": "workflow_watch_source_down", "workflow_id": str(wf_id),
+                                           "action": "Paramètres → Destinations → Tester"})
                     return 0
+                if self._down.pop(str(wf_id), None) is not None:
+                    log.info("watch folder : serveur « %s » de nouveau lisible", source.t.get("name"),
+                             extra={"event": "workflow_watch_source_up", "workflow_id": str(wf_id)})
                 # Originaux archivés par Theia sur ce serveur : jamais importés comme de nouveaux médias.
                 kept = {a.get("path") for a in db.scalars(select(Asset.archive).where(Asset.archive["target_id"].as_string() == p["target_id"])) if a}
                 found = {rel: v for rel, v in found.items() if source.full(rel) not in kept}
