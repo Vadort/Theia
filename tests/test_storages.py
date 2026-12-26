@@ -55,6 +55,7 @@ def test_mount_commands_are_restricted():
     opts = smb[-1].split(",")
     assert {"ro", "nosuid", "nodev", "noexec", "vers=3.1.1", "credentials=/creds/x"} <= set(opts)
     assert not any(o.startswith(("password", "username")) for o in opts)     # jamais sur la ligne de commande
+    assert "nohandlecache" in opts                   # liste des dossiers jamais gardée : un fichier déposé hors SMB reste visible
     guest = mount_command(validate("smb", "nas", "v", {}, False), "/s", None)[-1].split(",")
     assert "rw" in guest and "guest" in guest
     nfs = mount_command(validate("nfs", "192.168.1.20", "/exports/v", {"version": "3"}, True), "/s", None)

@@ -106,8 +106,10 @@ def mount_command(spec: StorageSpec, target: str, credentials_file: str | None) 
     """Commande `mount` (arguments séparés). Toujours nosuid, nodev, noexec ; lecture seule par défaut."""
     common = ["ro" if spec.read_only else "rw", "nosuid", "nodev", "noexec"]
     if spec.protocol == "smb":
+        # nohandlecache : sans elle, un Samba 4.22 ou plus laisse le client garder la liste d'un dossier sans limite de temps, et un
+        # fichier déposé autrement que par SMB (NFS, directement sur le NAS) reste invisible.
         opts = [*common, f"vers={spec.options['version']}", f"uid={MOUNT_UID}", f"gid={MOUNT_GID}",
-                "file_mode=0640", "dir_mode=0750", "iocharset=utf8", "soft", "echo_interval=15", "noperm"]
+                "file_mode=0640", "dir_mode=0750", "iocharset=utf8", "soft", "echo_interval=15", "noperm", "nohandlecache"]
         opts += [f"credentials={credentials_file}"] if credentials_file else ["guest"]
         return ["mount", "-t", "cifs", f"//{spec.host}/{spec.share}", target, "-o", ",".join(opts)]
     vers = spec.options["version"]

@@ -340,6 +340,8 @@ carte.
 - **Dossier illisible** : signalé, et rien de ce qu'il contient n'est marqué absent.
 - **Lecture seule** : Theia ne modifie, ne déplace et ne renomme jamais un fichier surveillé.
 - **Délai** : un changement fait directement sur le NAS peut mettre 30 s de plus à apparaître (cache du client SMB).
+  Un fichier déposé autrement que par SMB (NFS, ou sur le NAS lui-même) est vu aussi : Theia ne garde pas la liste des dossiers
+  (`nohandlecache`).
 
 Réglages : `STORAGE_SCAN_MAX_FILES` (fichiers par scan) et `STORAGE_SCAN_WORKERS` (dossiers lus en parallèle, 8). Theia
 n'utilise pas inotify, qui ne voit pas les changements faits par les autres clients d'un partage.
