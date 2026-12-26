@@ -3,7 +3,7 @@
 # Chargé par scripts/install.sh, jamais lancé seul.
 
 # --- Options -----------------------------------------------------------------------------------------------
-API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_GPU_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
+API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_GPU_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= MOS_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 TF_USER_OPT= TF_PASS_FILE= TF_RESET=0
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
@@ -80,6 +80,7 @@ while [ $# -gt 0 ]; do
     --pg-memory) need_arg "$@"; PG_MEMORY_OPT=$2; shift ;;
     --minio-memory) need_arg "$@"; MINIO_MEMORY_OPT=$2; shift ;;
     --ingest-bind) need_arg "$@"; INGEST_BIND_OPT=$2; shift ;;
+    --mos-bind) need_arg "$@"; MOS_BIND_OPT=$2; shift ;;
     --ingest-ports) need_arg "$@"; INGEST_PORTS=$2; shift ;;
     --public-host) need_arg "$@"; PUBLIC_HOST=$2; shift ;;
     --with-logs) OPT_LOGS=1 ;;
@@ -138,6 +139,7 @@ is_host() { [[ "$1" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0
 ip_list_ok() { local i; [ -n "$1" ] || return 1; for i in ${1//,/ }; do is_ip "$i" || return 1; done; }
 case "$HTTPS_IP_OPT" in ""|auto|off) ;; *) ip_list_ok "$HTTPS_IP_OPT" || die "--https-ip : adresse(s) IPv4 séparées par des virgules, auto ou off" ;; esac
 [ -z "$INGEST_BIND_OPT" ] || is_ip "$INGEST_BIND_OPT" || die "--ingest-bind : adresse IPv4 attendue"
+[ -z "$MOS_BIND_OPT" ] || is_ip "$MOS_BIND_OPT" || die "--mos-bind : adresse IPv4 attendue"
 if [ -n "$INGEST_PORTS" ]; then
   [[ "$INGEST_PORTS" =~ ^([0-9]+)-([0-9]+)$ ]] || die "--ingest-ports : format MIN-MAX attendu (ex. 9000-9003)"
   IP_MIN=${BASH_REMATCH[1]} IP_MAX=${BASH_REMATCH[2]}

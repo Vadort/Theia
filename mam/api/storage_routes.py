@@ -64,6 +64,7 @@ class StorageIn(BaseModel):
     scan_interval_minutes: int = Field(60, ge=0, le=10080)
     watch_enabled: bool = Field(False, description="surveillance (watch folder) : nouveaux et modifiés indexés automatiquement")
     watch_interval_seconds: int = Field(120, ge=60, le=86400, description="intervalle entre deux scans de surveillance")
+    archived: bool = Field(False, description="archive existante : les médias trouvés arrivent archivés, l'original reste en place (migration)")
     tags: list[str] = Field(default_factory=list, description="étiquettes ; « ply » : stockage de playout (destination "
                             "« Send to », jamais indexé ni surveillé, doit être en écriture)")
 
@@ -81,6 +82,7 @@ class StoragePatch(BaseModel):
     scan_paused: bool | None = Field(None, description="true : indexation en pause (scan en cours arrêté, plus de scan automatique)")
     watch_enabled: bool | None = Field(None, description="true : surveillance (scan initial, puis scans rapprochés)")
     watch_interval_seconds: int | None = Field(None, ge=60, le=86400)
+    archived: bool | None = Field(None, description="true : les prochains médias trouvés arrivent archivés ; ceux déjà indexés ne changent pas")
     tags: list[str] | None = Field(None, description="remplace les étiquettes ; « ply » : stockage de playout")
 
 
@@ -167,6 +169,7 @@ class StorageOut(BaseModel):
     watch_interval_seconds: int = 120
     watch: WatchStatus | None = None
     tags: list[str] = Field(default_factory=list)
+    archived: bool = Field(False, description="les médias trouvés arrivent archivés")
     playout: bool = Field(False, description="étiquette ply : destination « Send to », ni indexé ni surveillé")
     access: str | None = Field(None, description="droits constatés par le service de montage : rw | ro | wo | none ; "
                                                  "null : non confirmés")
@@ -285,7 +288,7 @@ def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = Fa
                      total_bytes=s.total_bytes, free_bytes=s.free_bytes, last_scan_at=s.last_scan_at,
                      scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
                      watch_enabled=bool(s.watch_enabled), watch_interval_seconds=s.watch_interval_seconds or 120,
-                     watch=_watch(db, s, state, last), tags=list(s.tags or []), playout=s.is_playout,
+                     watch=_watch(db, s, state, last), tags=list(s.tags or []), archived=bool(s.archived), playout=s.is_playout,
                      access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled and problem is None,
                      ingest_problem=problem, nodes=_nodes(rows) if s.enabled else [],
                      assets=counts[0], missing=counts[1],
@@ -400,7 +403,7 @@ def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], que
         raise HTTPException(status.HTTP_409_CONFLICT, f"{get_settings().storage_max_storages} stockages au plus")
     s = Storage(id=uuid.uuid4(), name=name, protocol=spec.protocol, host=spec.host, share=spec.share, options=spec.options,
                 read_only=spec.read_only, enabled=body.enabled, folder_id=folder.id,
-                scan_interval_minutes=0 if playout else body.scan_interval_minutes, created_by=principal.user.id, tags=tags,
+                scan_interval_minutes=0 if playout else body.scan_interval_minutes, created_by=principal.user.id, tags=tags, archived=body.archived and not playout,
                 watch_enabled=body.watch_enabled, watch_interval_seconds=body.watch_interval_seconds,
                 watch_since=datetime.now(timezone.utc) if body.watch_enabled else None,
                 credentials_set=bool(username))
@@ -491,6 +494,10 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     if body.scan_interval_minutes is not None and body.scan_interval_minutes != s.scan_interval_minutes:
         s.scan_interval_minutes = body.scan_interval_minutes
         changed.append("scan_interval")
+    archived = (body.archived if body.archived is not None else bool(s.archived)) and not playout
+    if archived != bool(s.archived):
+        s.archived = archived
+        changed.append("archived" if archived else "not_archived")
     if body.scan_paused is not None and body.scan_paused != bool(s.scan_paused):
         s.scan_paused = body.scan_paused
         changed.append("scan_paused" if body.scan_paused else "scan_resumed")

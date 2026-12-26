@@ -393,6 +393,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     if [ -s secrets/tls/ca.pem ] && docker secret ls --filter label=mam.tls=self-signed -q 2>/dev/null | grep -q .; then
       printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs).\n' "$PWD"
     fi
+    printf '  Panneaux Premiere Pro et After Effects : Mon compte (docs/ingest.md) ; ces postes doivent reconnaître le certificat de Theia.\n'
     printf '  Pare-feu : ouvrir 80/tcp et 443/tcp%s de ce serveur aux utilisateurs (scripts/firewall.sh --https).\n' "${host_ips:+, 3000/tcp et 8443/tcp}"
   else
     pub_url=http://${ip:-<IP du manager>}:${API_PORT:-8000}

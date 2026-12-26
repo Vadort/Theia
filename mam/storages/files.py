@@ -24,6 +24,15 @@ class StorageUnavailable(StorageError):
     """Stockage réseau non monté ou injoignable."""
 
 
+def archived_in_place(storage, rel: str, size: int | None) -> dict | None:
+    """État « archivé » d'un média trouvé sur un stockage déclaré comme archive : l'original y reste, « Restaurer » le copie dans Theia."""
+    if not storage.archived:
+        return None
+    from datetime import datetime, timezone
+    return {"kind": "storage", "storage_id": str(storage.id), "target": storage.name, "path": rel, "size": size,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "run_id": None}
+
+
 def external_key(storage_id: uuid.UUID, rel_path: str) -> str:
     return f"{PREFIX}{storage_id}/{rel_path}"
 

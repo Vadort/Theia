@@ -282,6 +282,17 @@ bouton Supprimer ne supprime jamais l'original du partage** ; seule la brique de
 
 **Mettre en pause l'indexation** arrête le scan en cours et garde les médias déjà trouvés.
 
+### Reprendre une archive existante
+
+Case **Médias déjà archivés** d'un stockage, en lecture seule ou en écriture (pas pour un playout). Utile pour une migration :
+
+- les médias trouvés ensuite arrivent avec la bille orange **archivé** ; proxy, vignette et recherche fonctionnent normalement ;
+- l'original ne bouge pas et reste téléchargeable. **Restaurer** le copie dans le stockage de Theia, et le scan n'en refait pas un second média ;
+- sur un stockage en lecture seule, la copie archivée est toujours gardée ;
+- les médias indexés avant de cocher la case ne changent pas. Un direct enregistré sur ce stockage n'est pas marqué archivé.
+
+L'indexation lit chaque fichier en entier pour en faire le proxy : sur une archive sur bande, prévoir le rappel des fichiers.
+
 ### Droits, mots de passe et montage
 
 - **Droits constatés** : Theia essaie réellement la lecture et l'écriture à chaque montage, puis toutes les heures. Le résultat
@@ -472,29 +483,37 @@ importé sans lancer le workflow.
 La fiche du projet liste, pour information, les noms des médias qu'il utilise. Le projet n'est ni ouvert ni modifié ; ses chemins
 de médias restent ceux du poste de montage : le logiciel peut demander de relier les médias.
 
-### Panneau Premiere Pro
+### Panneaux Premiere Pro et After Effects
 
-Un panneau dans Premiere (25.6 ou plus récent) pour chercher dans Theia, importer et renvoyer le montage.
+Un panneau dans le logiciel de montage pour chercher dans Theia, importer et renvoyer le montage. Le même pour les deux logiciels :
+
+| | Premiere Pro | After Effects |
+|---|---|---|
+| Version | 25.6 ou plus récent | 27.1 ou plus récent, **version bêta d'Adobe** pour l'instant |
+| Ce qui est renvoyé | la séquence ouverte | la composition ouverte, compositions imbriquées comprises |
+| Réglage de l'export | un préréglage `.epr` | un modèle de sortie enregistré dans After Effects (vidéo ou son, pas une suite d'images) |
 
 **Installer**
 
-1. **Mon compte → Panneau Premiere Pro → Télécharger le panneau**, puis double-cliquer le fichier. Il est préparé pour l'adresse de ce Theia.
+1. **Mon compte → Panneaux Premiere Pro et After Effects** : télécharger celui du logiciel, puis double-cliquer le fichier. Il est préparé
+   pour l'adresse de ce Theia.
 2. **Mon compte → Tokens d'API** : créer un token avec les permissions « Lire » et « Déposer ».
-3. Dans Premiere : **Fenêtre → UXP Plugins → Theia**, coller le token, choisir un dossier de travail.
+3. Ouvrir le panneau **Theia** dans le logiciel (Premiere : **Fenêtre → UXP Plugins → Theia**), coller le token, choisir un dossier de travail.
 
-Le poste doit reconnaître le certificat HTTPS de Theia. Sur macOS, une adresse en `http://` est refusée par Premiere.
+Le poste doit reconnaître le certificat HTTPS de Theia. Sur macOS, une adresse en `http://` est refusée.
 
 **Monter et renvoyer**
 
-- **Importer le proxy** suffit pour monter ; l'élément est mis à la taille de la séquence. **Importer le master** prend l'original.
-- **Renvoyer** télécharge les masters des plans de la séquence, les met à la place des proxys, exporte avec le préréglage choisi (`.epr`) et
-  dépose le montage dans le dossier choisi.
-- Durée, cadence, timecode et position de chaque plan sont comparés avant et après. Au moindre écart, les proxys sont remis et rien n'est
-  envoyé : le panneau dit quel plan pose problème.
+- **Importer le proxy** suffit pour monter. **Importer le master** prend l'original.
+- **Renvoyer** télécharge les masters utilisés, les met à la place des proxys, exporte et dépose le montage dans le dossier choisi.
+- Chaque plan est comparé avant et après (position, durée, cadence ; timecode dans Premiere, taille d'image dans After Effects). Au moindre
+  écart, les proxys sont remis et rien n'est envoyé : le panneau dit quel plan pose problème.
 
 **À savoir**
 
-- Le proxy n'a que la première piste son, en stéréo. Quand l'original en a davantage, Premiere peut refuser le remplacement : le panneau
-  prévient dès l'import, et il vaut mieux importer le master.
+- Premiere : le proxy n'a que la première piste son, en stéréo. Quand l'original en a davantage, Premiere peut refuser le remplacement : le
+  panneau prévient dès l'import, et il vaut mieux importer le master.
+- After Effects : l'élément a la taille du master dès l'import (proxy natif du logiciel), positions et échelles ne bougent donc pas. Le son
+  peut n'être entendu qu'une fois les masters en place. Pour un subclip, les points d'entrée et de sortie sont notés en commentaire de l'élément.
 - Un master archivé est à restaurer d'abord dans Theia.
 - DaVinci Resolve : pas de panneau. Ses scripts sont réservés à la version payante (Studio) depuis la 21.1.

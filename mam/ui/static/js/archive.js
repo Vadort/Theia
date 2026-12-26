@@ -51,9 +51,9 @@ export function archiveControl({ api, asset, signal, onChange }) {
         : h('p', {}, 'Aucune archive disponible : ajoutez une destination dans Paramètres → Échanges → Destinations.');
       values = () => ({ action, target: pick.value });
     } else if (action === 'restore') {
-      const keep = h('input', { type: 'checkbox', id: 'arch-keep', checked: true });
+      const keep = h('input', { type: 'checkbox', id: 'arch-keep', checked: true, disabled: view.keep_only });
       body = h('div', {}, h('p', {}, `L’original (${formatBytes(asset.size_bytes)}) revient de « ${asset.archive?.target ?? ''} » dans le stockage de Theia.`),
-        h('div', { class: 'field field-check' }, keep, h('label', { for: 'arch-keep' }, 'Garder la copie archivée')));
+        h('div', { class: 'field field-check' }, keep, h('label', { for: 'arch-keep' }, view.keep_only ? 'Garder la copie archivée (stockage en lecture seule)' : 'Garder la copie archivée')));
       values = () => ({ action, keep_archive: keep.checked });
     } else {
       const handles = h('input', { type: 'number', id: 'arch-handles', min: '0', max: '60', value: '0' });
@@ -72,8 +72,10 @@ export function archiveControl({ api, asset, signal, onChange }) {
     const key = JSON.stringify([view?.action, view?.reason, line]);
     if (key === drawn) return;
     drawn = key;
-    const label = view?.action && !isRunning(view.job) ? LABELS[view.action] : null;
-    replace(button, label ? h('button', { type: 'button', class: 'btn requires-online', onclick: open }, icon(label[1]), label[0]) : null);
+    const running = isRunning(view?.job);
+    const label = view ? LABELS[running ? view.job.action : view.action || (asset.clip ? 'restore_part' : 'archive')] : null;
+    const reason = running ? DOING[view.job.action] : view?.action ? null : view?.reason;       // grisé, avec la raison, plutôt qu'absent
+    replace(button, label ? h('button', { type: 'button', class: 'btn requires-online', disabled: Boolean(reason), title: reason, onclick: open }, icon(label[1]), label[0]) : null);
     replace(node, line ? h('div', { class: `notice ${{ error: 'notice-error', ok: 'notice-ok' }[line.kind] || ''}` }, h('strong', {}, line.text),
       line.detail ? h('span', {}, ` ${line.detail}`) : null, line.progress != null ? h('progress', { max: '100', value: String(line.progress), 'aria-label': line.text }) : null,
       line.link ? [' ', h('a', { href: `#/assets/${line.link}` }, 'Ouvrir l’extrait')] : null) : null);

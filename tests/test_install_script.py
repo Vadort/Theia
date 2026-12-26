@@ -187,7 +187,7 @@ def test_existing_database_without_env_is_refused(repo):
 
 @pytest.mark.parametrize("args, msg", [
     (["--ffmpeg-max", "25"], "1 à 24"), (["--ffmpeg-max", "0"], "1 à 24"), (["--ffmpeg-gpu-max", "11"], "0 à 10"),
-    (["--worker", "a@h1", "--worker", "a@h2", "--ffmpeg-max", "49"], "1 à 48"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
+    (["--worker", "a@h1", "--worker", "a@h2", "--ffmpeg-max", "49"], "1 à 48"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"), (["--mos-bind", "a;b"], "IPv4"),
     (["--ingest-ports", "9000-9200"], "plage"), (["--storage-root", "rel/path"], "chemin absolu"),
     (["--env", "prod; rm -rf /"], "nom simple"), (["--bogus"], "option inconnue"),
 ])
@@ -1344,7 +1344,7 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
     keys = [("Modifier les composants", "o"), ("Logs dans Grafana", "n"), ("Documentation interactive", "n"),
             ("GPU NVIDIA", "n"), ("Ingest MXL", "n"), ("Modifier le réseau", "o"), ("Port de l'interface", "70000"),
             ("Port de l'interface", "8081"), ("Adresse d'écoute de l'interface", ""), ("Adresse d'écoute de Grafana", ""),
-            ("Adresse d'écoute SRT", ""), ("Ports UDP SRT", "9000-9010"), ("Adresse SRT annoncée", ""),
+            ("Adresse d'écoute SRT", ""), ("logiciel de rédaction, MOS", "0.0.0.0"), ("Ports UDP SRT", "9000-9010"), ("Adresse SRT annoncée", ""),
             ("Environnement inscrit", "staging")]
     r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
@@ -1354,6 +1354,7 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
     assert (env["MAM_INSTALL_GPU"], env["MAM_INSTALL_MXL"], env["FFMPEG_NVENC"]) == ("off", "off", "off")
     assert (env["MAM_API_PORT"], env["INGEST_PORT_MIN"], env["INGEST_PORT_MAX"], env["MAM_ENV"]) == ("8081", "9000", "9010", "staging")
     assert env["MAM_API_BIND"] == "0.0.0.0" and env["INGEST_PUBLIC_HOST"] == ""           # Entrée : inchangé
+    assert (env["INGEST_BIND"], env["MOS_BIND"]) == ("127.0.0.1", "0.0.0.0")
 
 
 def test_capacity_option_not_asked_again(repo, tmp_path):

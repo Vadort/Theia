@@ -45,7 +45,7 @@ from mam.config import Settings, get_settings
 from mam.models import (PLAYOUT_TAG, Asset, AssetStatus, IngestRecording, IngestSource, Storage, StorageCompanionFile,
                         StoragePendingFile, StorageScan)
 from mam.mediatypes import mime_for
-from mam.storages.files import external_key, is_mounted, mount_dir
+from mam.storages.files import archived_in_place, external_key, is_mounted, mount_dir
 
 log = logging.getLogger("mam.storages.scanner")
 INDEX_QUEUE = "index"
@@ -404,7 +404,7 @@ class Scanner:
             asset = Asset(id=uuid.uuid4(), title=title_for(os.path.basename(rel)), filename=os.path.basename(rel)[:255],
                           mime_type=mime_for(rel), size_bytes=size, storage_key=external_key(sid, rel),
                           folder_id=folder_id, storage_id=sid, location_path=rel, location_mtime=mtime,
-                          status=AssetStatus.PENDING)
+                          status=AssetStatus.PENDING, archive=archived_in_place(db.get(Storage, sid), rel, size))
             try:
                 with db.begin_nested():
                     db.add(asset)
@@ -419,6 +419,8 @@ class Scanner:
         if asset.size_bytes == size and asset.location_mtime == mtime:
             return "duplicate"                               # déjà indexé (ex. par l'ingest) : aucune tâche de plus
         asset.size_bytes, asset.location_mtime = size, mtime
+        if asset.archive:
+            asset.archive = {**asset.archive, "size": size}
         asset.status, asset.error = AssetStatus.PENDING, None
         return "updated"
 

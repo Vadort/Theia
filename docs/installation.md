@@ -71,6 +71,7 @@ L'utilisation réelle est vérifiée par un essai d'encodage, d'analyse et de tr
 
 - Ouvrir au pare-feu le port 8000, et les ports SRT s'ils servent. Ne jamais les exposer directement sur Internet : utiliser [HTTPS](deployment.md).
 - Pour recevoir des flux SRT du réseau : `scripts/install.sh --ingest-bind 0.0.0.0`.
+- Pour relier un logiciel de rédaction (MOS) : `scripts/install.sh --mos-bind 0.0.0.0`, puis Paramètres → Échanges.
 - Sur le NAS, autoriser l'adresse du serveur et l'utilisateur **10001**.
 - Copier le fichier `.env` en lieu sûr ([Secrets](#secrets)).
 

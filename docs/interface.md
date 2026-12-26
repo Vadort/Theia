@@ -137,6 +137,7 @@ techniques**.
 
 - **Haute résolution manquante** : le fichier source n'a pas été trouvé sur son stockage. L'aperçu reste consultable et le
   média n'est pas supprimé.
+- Le bouton **Archiver** ou **Restaurer** est toujours affiché avec le droit `assets.archive` ; grisé, il donne la raison au survol.
 - **Archivé** : archive, chemin et date ; l'original revient avec le bouton **Restaurer**. Sur un subclip, **Restaurer l'extrait** ne
   rapatrie que son passage, dans un nouveau média.
 
@@ -194,6 +195,7 @@ Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt).
 
 - **Ajouter un stockage** SMB ou NFS en trois étapes, avec **Tester la connexion** avant d'enregistrer. Le mot de passe
   n'est jamais réaffiché.
+- **Médias déjà archivés** : les médias trouvés arrivent comme archivés ([migration](ingest.md#reprendre-une-archive-existante)).
 - Pour chaque stockage : état de la connexion, espace, dossier de la médiathèque, médias indexés et absents.
 - **Indexation** : une seule action principale selon l'état (indexer, mettre en pause, reprendre, relancer). Une pause garde
   les médias déjà trouvés.
@@ -248,7 +250,7 @@ Mot de passe, langue, sessions actives et **tokens d'API**. Un token a un nom, u
 des permissions et, au choix, un dossier limite. Sa valeur n'est affichée qu'une fois ; une alerte apparaît 7 jours avant
 son expiration.
 
-C'est aussi là que se télécharge le [panneau Premiere Pro](ingest.md#panneau-premiere-pro).
+C'est aussi là que se téléchargent les [panneaux Premiere Pro et After Effects](ingest.md#panneaux-premiere-pro-et-after-effects).
 
 ### Paramètres
 

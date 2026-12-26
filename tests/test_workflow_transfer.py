@@ -3,6 +3,7 @@ employée non supprimable, chemins sûrs, règle de conflit, envoi depuis le wor
 import io
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -255,3 +256,56 @@ def test_archive_to_nas_keeps_original_readable(media_world, monkeypatch):
         assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
         assert asset.storage_id is None and asset.archive is None
     assert base.objects[asset.storage_key][0] == b"ORIGINAL" and path.exists()   # copie archivée gardée
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_media_of_an_existing_archive_storage(media_world, monkeypatch, read_only):
+    """Stockage « médias déjà archivés » : média archivé dès l'indexation, restauré dans Theia, jamais indexé une seconde fois."""
+    import os
+    import time
+
+    from mam.config import get_settings
+    from mam.models import Storage, StorageScan
+    from mam.storages.scanner import Scanner
+    from tests.test_workflow_media import add_storage
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    _archive_world(media_world, monkeypatch, {})
+    sid = add_storage(Session, ids, tmp_path, folder="prets")
+    with Session() as s:
+        st = s.get(Storage, sid)
+        st.archived, st.read_only = True, read_only
+        s.commit()
+    path = tmp_path / str(sid) / "1998" / "JT.mxf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"VIEUX JT")
+    os.utime(path, (time.time() - 9999,) * 2)
+    clock = [time.time()]
+    monkeypatch.setenv("STORAGE_MOUNT_ROOT", str(tmp_path))
+    sc = Scanner(Session, SimpleNamespace(enqueue=lambda *a: None), get_settings(), require_mount=False, clock=lambda: clock[0])
+
+    def scan():
+        with Session() as s:
+            s.add(StorageScan(storage_id=sid, status="pending", trigger="manual"))
+            s.commit()
+        sc.run_pending()
+        clock[0] += 3600
+        sc.confirm_pending()
+    scan()
+    with Session() as s:
+        asset = s.scalar(select(Asset).where(Asset.storage_id == sid))
+        a = asset.id
+        assert (asset.archive["kind"], asset.archive["path"], asset.archive["size"]) == ("storage", "1998/JT.mxf", 8)
+        asset.status = AssetStatus.INDEXED
+        s.commit()
+    run = _run(client, h, ids, Session, runner, [node("re", "asset.restore", keep_archive=False)], a, "Retour")
+    work(Session, runner())
+    work(Session, runner())
+    with Session() as s:
+        asset = s.get(Asset, a)
+        assert s.get(WorkflowRun, run).status == "succeeded", steps_of(Session, run)["re"].error
+        assert asset.storage_id is None and asset.archive is None and base.objects[asset.storage_key][0] == b"VIEUX JT"
+    assert path.exists() is read_only                                  # lecture seule : jamais effacé
+    scan()
+    scan()
+    with Session() as s:
+        assert s.scalar(select(Asset.id).where(Asset.storage_id == sid)) is None

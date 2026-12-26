@@ -599,7 +599,7 @@ class WatchFolders:
     def _create_asset(self, db: Session, owner: Principal, p: dict, new_id: uuid.UUID, name: str, size: int,
                       deposited: dict | None) -> Asset:
         from mam.mediatypes import mime_for
-        from mam.storages.files import external_key
+        from mam.storages.files import archived_in_place, external_key
         from mam.storages.scanner import title_for
         if deposited is None:
             folder = self._target_folder(db, owner, p)
@@ -613,7 +613,8 @@ class WatchFolders:
         asset = Asset(id=new_id, title=title_for(os.path.basename(rel)), filename=os.path.basename(rel)[:255],
                       mime_type=mime_for(rel), size_bytes=int(deposited.get("size") or size),
                       storage_key=external_key(dest.id, rel), folder_id=dest.folder_id, storage_id=dest.id,
-                      location_path=rel, location_mtime=deposited.get("mtime"), status=AssetStatus.PENDING)
+                      location_path=rel, location_mtime=deposited.get("mtime"), status=AssetStatus.PENDING,
+                      archive=archived_in_place(dest, rel, int(deposited.get("size") or size)))
         try:
             with db.begin_nested():
                 db.add(asset)

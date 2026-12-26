@@ -89,7 +89,7 @@ ok_host() { is_host "$1"; }
 ok_file() { [ -n "$1" ] && [ -r "$1" ] && [ -f "$1" ]; }
 ask_options() {
   asking || return 0
-  local v cur logs mon swag gpu mxl port bind cbind ibind iports pub envn sroot gh pe=deploy/swarm/production.env
+  local v cur logs mon swag gpu mxl port bind cbind ibind mosbind iports pub envn sroot gh pe=deploy/swarm/production.env
   local compose=1; [ "$MODE_OPT" = swarm ] && compose=0
   local prod=0; [ -n "$HTTPS_OPT" ] && [ "$HTTPS_OPT" != off ] && prod=1
 
@@ -130,6 +130,7 @@ ask_options() {
   bind=${API_BIND:-$(inst_get MAM_API_BIND)}; bind=${bind:-0.0.0.0}
   cbind=${CONSOLES_BIND_OPT:-$(inst_get CONSOLES_BIND)}; cbind=${cbind:-0.0.0.0}
   ibind=${INGEST_BIND_OPT:-$(inst_get INGEST_BIND)}; ibind=${ibind:-127.0.0.1}
+  mosbind=${MOS_BIND_OPT:-$(inst_get MOS_BIND)}; mosbind=${mosbind:-127.0.0.1}
   iports=$INGEST_PORTS
   [ -n "$iports" ] || { v=$(inst_get INGEST_PORT_MIN); cur=$(inst_get INGEST_PORT_MAX); iports=${v:-9000}-${cur:-9003}; }
   pub=${PUBLIC_HOST:-$(inst_get INGEST_PUBLIC_HOST)}; pub=${pub:-auto}
@@ -137,7 +138,7 @@ ask_options() {
   sroot=${STORAGE_ROOT:-$(inst_get STORAGE_HOST_ROOT)}; sroot=${sroot:-$(inst_get MAM_STORAGE_ROOT)}; sroot=${sroot:-/srv/mam/storages}
   printf '\n\033[1mRéseau et environnement\033[0m\n'
   [ "$prod" = 1 ] || printf '  ..      port de l'"'"'interface : %s\n' "$port"
-  [ "$compose" = 0 ] || printf '  ..      écoute (Compose) : interface %s, Grafana %s, SRT %s ports %s\n' "$bind" "$cbind" "$ibind" "$iports"
+  [ "$compose" = 0 ] || printf '  ..      écoute (Compose) : interface %s, Grafana %s, SRT %s ports %s, rédaction (MOS) %s\n' "$bind" "$cbind" "$ibind" "$iports" "$mosbind"
   printf '  ..      adresse SRT annoncée aux émetteurs : %s ; environnement des logs : %s ; montages SMB/NFS : %s\n' "$pub" "$envn" "$sroot"
   if confirm_soft "Modifier le réseau et l'environnement ?"; then
     if [ "$prod" = 0 ] && [ -z "$API_PORT" ]; then
@@ -155,6 +156,10 @@ ask_options() {
       if [ -z "$INGEST_BIND_OPT" ]; then
         ask_val v "Adresse d'écoute SRT (0.0.0.0 pour recevoir du réseau)" "$ibind" ok_ip "adresse IPv4"
         [ "$v" = "$ibind" ] || INGEST_BIND_OPT=$v
+      fi
+      if [ -z "$MOS_BIND_OPT" ]; then
+        ask_val v "Adresse d'écoute pour le logiciel de rédaction, MOS (0.0.0.0 si vous en avez un)" "$mosbind" ok_ip "adresse IPv4"
+        [ "$v" = "$mosbind" ] || MOS_BIND_OPT=$v
       fi
       if [ -z "$INGEST_PORTS" ]; then
         ask_val v "Ports UDP SRT (MIN-MAX, 64 au plus)" "$iports" ok_ports "MIN-MAX, ex. 9000-9003"

@@ -36,7 +36,7 @@ from mam.api.ldap_routes import router as ldap_router
 from mam.api.mxl_routes import router as mxl_router
 from mam.api.archive_routes import router as archive_router
 from mam.api.chunked_uploads import router as chunked_router
-from mam.api.premiere_routes import router as premiere_router
+from mam.api.adobe_routes import router as premiere_router
 from mam.api.mos_routes import router as mos_router
 from mam.api.stats_routes import router as stats_router
 from mam.api.storage_routes import router as storage_router

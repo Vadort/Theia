@@ -15,10 +15,11 @@ Première version publique, en préparation (0.1.0).
 - Journal de diffusion du playout : passages à l'antenne sur chaque fiche, rapport CSV ; playout simulé pour essayer
 - Profils d'encodage et brique « Transcoder » : VBR, CBR, débit maximal, GOP et images B
 - Restauration d'un extrait : seuls les octets utiles reviennent de l'archive, sans réencodage (brique et bouton)
+- Stockage « Médias déjà archivés » : reprise d'une archive existante, sans déplacer les originaux
 - Boutons « Archiver » et « Restaurer » sur la fiche d'un média ; sur un subclip archivé, seul son passage est restauré
 - Conduites de la rédaction par MOS : page « Conduites », vidéos prêtes ou manquantes, statuts renvoyés à la rédaction ; rédaction
   simulée pour essayer (`scripts/simulators/nrcs.py`) ; tableau de bord et alertes
-- Panneau Premiere Pro : chercher, importer un proxy, renvoyer le montage avec les masters à la place des proxys
+- Panneaux Premiere Pro et After Effects (bêta d’Adobe) : chercher, importer un proxy, renvoyer le montage avec les masters à la place des proxys
 - Envoi d'un gros fichier par morceaux (`/uploads`), avec reprise
 - Traitements plus rapides : filtres GPU compilés une seule fois, source copiée une seule fois (briques, vignette, proxy),
   fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast` ;

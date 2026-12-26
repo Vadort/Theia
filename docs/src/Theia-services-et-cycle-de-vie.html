@@ -710,7 +710,7 @@ const R=[
 ["Restauration de la base (aperçu, échange, retour arrière)","GET|POST /settings/db-backup/restore · POST /settings/db-backup/restore/upload · /apply · /cancel · /revert · DELETE /settings/db-backup/restore/previous/{name}"],
 ["Conduites (MOS)","GET /rundowns · GET /rundowns/{id} · GET /rundowns/media · PUT|DELETE /rundowns/wanted/{obj_id} · GET|PUT /settings/mos"],
 ["Archiver, restaurer (fiche)","GET|POST /assets/{id}/archive"],
-["Envoi par morceaux, panneau Premiere","POST /uploads · GET|DELETE /uploads/{id} · PUT /uploads/{id}/parts/{n} · POST /uploads/{id}/complete · GET /integrations/premiere.ccx"],
+["Envoi par morceaux, panneaux Adobe","POST /uploads · GET|DELETE /uploads/{id} · PUT /uploads/{id}/parts/{n} · POST /uploads/{id}/complete · GET /integrations/premiere.ccx · GET /integrations/aftereffects.ccx"],
 ["Audit et système","GET /audit · GET /audit/retention · GET /system/workers · GET /health · GET /ready · GET /docs"]
 ];
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

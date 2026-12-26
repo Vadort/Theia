@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from mam.api.asset_routes import _asset_for
 from mam.api.deps import audit_event, get_db, require_capability
 from mam.auth import Principal
-from mam.models import Asset, AssetStatus, Workflow, WorkflowRun, WorkflowStep
+from mam.models import Asset, AssetStatus, Storage, Workflow, WorkflowRun, WorkflowStep
 from mam.permissions import Right
 from mam.storage_refs import shared_by_others
 from mam.workflows import bricks, transfer
@@ -48,6 +48,7 @@ class ArchiveView(BaseModel):
     action: Literal["archive", "restore", "restore_part"] | None = Field(description="action possible maintenant")
     reason: str | None = Field(description="pourquoi l'archivage n'est pas possible")
     targets: list[ArchiveTarget]
+    keep_only: bool = Field(False, description="l'archive est en lecture seule : sa copie est toujours gardée")
     job: ArchiveJob | None = Field(description="dernier job lancé depuis la fiche")
 
 
@@ -66,16 +67,23 @@ def _targets(db: Session, principal: Principal) -> list[ArchiveTarget]:
 
 def _action(db: Session, asset: Asset) -> tuple[str | None, str | None]:
     if asset.subclip_id is not None:
-        return ("restore_part", None) if asset.archive else (None, None)
+        return ("restore_part", None) if asset.archive else (None, "l'original de ce subclip n'est pas archivé : rien à restaurer")
     if asset.archive:
         return "restore", None
     if asset.storage_id is not None:
-        return None, None                               # indexé en place : le fichier n'est pas dans le stockage de Theia
+        return None, "l'original est déjà sur un stockage SMB/NFS, il n'occupe pas le stockage de Theia"
     if asset.status != AssetStatus.INDEXED:
         return None, "l'indexation du média n'est pas terminée"
     if shared_by_others(db, asset):
         return None, "une copie virtuelle ou une version utilise le même fichier"
     return "archive", None
+
+
+def _read_only(db: Session, asset: Asset) -> bool:
+    if asset.archive["kind"] != "storage":
+        return False
+    storage = db.get(Storage, uuid.UUID(asset.archive["storage_id"]))
+    return storage is None or bool(storage.read_only)
 
 
 def _last(db: Session, asset: Asset) -> tuple[WorkflowRun, Workflow] | None:
@@ -101,7 +109,8 @@ def archive_view(asset_id: uuid.UUID, db: Db, principal: Allowed) -> ArchiveView
     """Ce que la fiche peut proposer : archiver, restaurer, ou restaurer l'extrait d'un subclip ; et le dernier job."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
     action, reason = _action(db, asset)
-    return ArchiveView(action=action, reason=reason, targets=_targets(db, principal) if action == "archive" else [], job=_job(db, asset))
+    return ArchiveView(action=action, reason=reason, targets=_targets(db, principal) if action == "archive" else [], job=_job(db, asset),
+                       keep_only=action == "restore" and _read_only(db, asset))
 
 
 def _builtin(db: Session, action: str) -> Workflow:

@@ -68,6 +68,7 @@ printf '  - FFmpeg           %s CPU par conteneur, %s place(s) (réglable : --ff
 printf '\nÀ faire à la main :\n'
 [ "$(env_get MAM_API_BIND)" = 0.0.0.0 ] && MANUAL+=("Pare-feu : autoriser $PORT/tcp depuis le réseau local seulement (non fait par le script). Pas de TLS : ne pas exposer à Internet.")
 [ "$(env_get INGEST_BIND)" = 0.0.0.0 ] && MANUAL+=("Ingest SRT : ouvrir $(env_get INGEST_PORT_MIN)-$(env_get INGEST_PORT_MAX)/udp au pare-feu pour les émetteurs.")
+[ "$(env_get MOS_BIND)" = 0.0.0.0 ] && MANUAL+=("Rédaction (MOS) : ouvrir 10540-10541/tcp au pare-feu pour la seule adresse du logiciel de rédaction, puis la déclarer dans Paramètres → Échanges. MOS n'est pas chiffré.")
 if docker volume inspect mam_filebeatdata >/dev/null 2>&1; then
   MANUAL+=("Ancienne pile de logs Elastic : données conservées. Inventaire : scripts/elastic-logs-cleanup.sh ; suppression (anciens logs, index Kibana) : --apply ; volume mam_filebeatdata (positions de Filebeat) : docker volume rm mam_filebeatdata.")
 fi

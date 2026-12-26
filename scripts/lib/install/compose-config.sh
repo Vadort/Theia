@@ -106,6 +106,7 @@ else
   ok "capacité : API $(env_get API_WORKERS) processus, FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) + $(env_get FFMPEG_MAX_GPU_CONTAINERS) sur GPU, limites mémoire cumulées ≈ $TOTAL_MB Mo / $MEM_MB Mo"
 fi
 set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
+set_opt MOS_BIND "$MOS_BIND_OPT" 127.0.0.1
 [ -z "$INGEST_PORTS" ] || { env_set INGEST_PORT_MIN "$IP_MIN"; env_set INGEST_PORT_MAX "$IP_MAX"; }
 # Adresse annoncée aux émetteurs SRT : jamais figée sur l'IP détectée (elle deviendrait fausse si l'IP change
 # ou si ce .env est copié sur une autre machine). Vide = détection à chaque requête par l'API.

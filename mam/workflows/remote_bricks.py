@@ -223,6 +223,21 @@ def _validate_restore(db: Session, principal: Principal, params: dict) -> dict:
     return {"keep_archive": bool(params.get("keep_archive", True))}
 
 
+def _keep_on_storage(db: Session, asset: Asset, archive: dict) -> bool:
+    """Original restauré d'un stockage SMB/NFS : sa copie archivée est notée pour que le prochain scan n'en fasse pas un second média.
+    Rend vrai si elle doit rester (stockage en lecture seule). Sans taille : Theia ne l'a pas forcément écrite, elle n'est jamais supprimée avec le média."""
+    from mam.models import Storage, StorageCompanionFile
+    storage = db.get(Storage, uuid.UUID(archive["storage_id"]))
+    if storage is None:
+        return True
+    row = db.scalar(select(StorageCompanionFile).where(StorageCompanionFile.storage_id == storage.id, StorageCompanionFile.path == archive["path"]))
+    if row is None:
+        row = StorageCompanionFile(storage_id=storage.id, path=archive["path"])
+        db.add(row)
+    row.asset_id, row.size, row.mtime, row.written_at = asset.id, None, None, datetime.now(timezone.utc)
+    return bool(storage.read_only)
+
+
 def _run_restore(ctx: StepContext) -> dict:
     """Original rapatrié dans le stockage objet de Theia depuis son archive (S3 froid : restauration demandée au
     service, l'étape attend et réessaie toutes les 30 min)."""
@@ -260,11 +275,13 @@ def _run_restore(ctx: StepContext) -> dict:
     if asset.archive != a:
         raise BrickError("le média a changé pendant la restauration : relancez l'étape")
     asset.storage_key = (job.params or {})["dest_key"]
+    keep = bool(ctx.params.get("keep_archive", True))
     if a["kind"] == "storage":
+        keep = _keep_on_storage(ctx.db, asset, a) or keep
         asset.storage_id = asset.location_path = asset.location_mtime = asset.missing_since = None
     asset.archive, asset.restored_at = None, ctx.now
     ctx.db.flush()
-    if not ctx.params.get("keep_archive", True):
+    if not keep:
         # Copie archivée supprimée par un 2e travail, lancé dans la transaction qui enregistre le retour de l'original :
         # jamais une archive supprimée alors que l'asset la désigne encore.
         ctx.output = None

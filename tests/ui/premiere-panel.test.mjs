@@ -7,7 +7,8 @@ import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fs, premiere } from './premiere-sim.mjs';
 
-const core = createRequire(import.meta.url)('../../mam/integrations/premiere/core.js');
+const core = createRequire(import.meta.url)('../../mam/integrations/adobe/core.js');
+const { importFile, sendBack, useMasters } = createRequire(import.meta.url)('../../mam/integrations/adobe/premiere.js');
 const ID = '11111111-2222-3333-4444-555555555555';
 const PAD = 'x'.repeat(9 * 1024 * 1024);                                       // plus d'un bloc de 8 Mo
 const file = (info, pad = '') => Buffer.from(`${JSON.stringify(info)}\n${pad}`);
@@ -46,14 +47,14 @@ async function world(t, { master = { rate: 25, duration: 60, start: 0, channels:
   t.after(async () => { server.close(); await fsp.rm(root, { recursive: true }); });
   const theia = new core.Theia(`http://127.0.0.1:${server.address().port}/`, 'bon', fetch);
   const sim = premiere({ probe, exportTo: async (seq, out) => fsp.writeFile(out, `montage ${seq.name} ${'y'.repeat(2500)}`) });
-  await core.importFile(sim.ppro, sim.project, await core.download(theia, fs, `/assets/${ID}/proxy`, core.proxyPath(root, detail), proxy.length));
+  await importFile(sim.ppro, sim.project, await core.download(theia, fs, `/assets/${ID}/proxy`, core.proxyPath(root, detail), proxy.length));
   const [item] = sim.root.items;
   const inner = sim.sequence('Imbriquée', [[sim.plan(item, 0, 40, 50)]]);
   const seq = sim.sequence('Sujet', [[sim.plan(item, 0, 5, 15), sim.plan(inner.item, 10, 0, 10)]], [[sim.plan(item, 0, 5, 15)]]);
   return { root, theia, detail, got, item, seq, sim, proxyFile: item.path, original };
 }
 const timing = { every: 5, still: 2, limit: 50 };
-const send = (w, more = {}) => core.sendBack({ ppro: w.sim.ppro, theia: w.theia, fs, root: w.root, sequence: w.seq, preset: '/p.epr', title: 'Sujet monté', folder: 'f1', stamp: '1', timing, ...more });
+const send = (w, more = {}) => sendBack({ ppro: w.sim.ppro, theia: w.theia, fs, root: w.root, sequence: w.seq, preset: '/p.epr', title: 'Sujet monté', folder: 'f1', stamp: '1', timing, ...more });
 
 test('import du proxy : chemin reconnu, mis à la taille de la séquence', async (t) => {
   const w = await world(t);
@@ -62,7 +63,7 @@ test('import du proxy : chemin reconnu, mis à la taille de la séquence', async
   assert.equal(core.sourceOf('/rushes/autre.mp4'), null);
   assert.equal(path.basename(w.proxyFile), 'Journal_ 20h.mp4');
   assert.equal(w.item.scaled, true);
-  await core.importFile(w.sim.ppro, w.sim.project, w.proxyFile, { tc_in: 3, tc_out: 8 });
+  await importFile(w.sim.ppro, w.sim.project, w.proxyFile, { tc_in: 3, tc_out: 8 });
   assert.deepEqual(w.sim.root.items[1].points, [3, 8]);
 });
 

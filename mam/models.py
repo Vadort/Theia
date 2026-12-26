@@ -690,6 +690,8 @@ class Storage(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # Étiquettes. « ply » (playout) : stockage de destination pour « Send to », jamais indexé ni surveillé.
     tags: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Archive existante (migration) : les médias trouvés ici arrivent archivés, l'original reste où il est.
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Écrits par le service de montage : unmounted | mounted | error
     state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
     state_message: Mapped[str | None] = mapped_column(Text)

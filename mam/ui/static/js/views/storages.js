@@ -277,6 +277,7 @@ export async function render({ api, state, params, main, signal }) {
       MODES.map(([v, l]) => h('label', {}, h('input', { type: 'radio', name: 'sto-mode', value: v, id: id(`mode-${v}`), checked: v === mode }), ` ${l}`)));
     const enabled = h('input', { type: 'checkbox', id: id('enabled'), checked: st ? st.enabled : true });
     const watch = h('input', { type: 'checkbox', id: id('watch_enabled'), checked: Boolean(st?.watch_enabled), 'aria-describedby': id('watch-help') });
+    const archived = h('input', { type: 'checkbox', id: id('archived'), checked: Boolean(st?.archived), 'aria-describedby': id('archived-help') });
     const curWatch = st?.watch_interval_seconds ?? 120;
     const watchInterval = h('select', { id: id('watch_interval_seconds') },
       [...WATCH_INTERVALS, ...(WATCH_INTERVALS.some(([v]) => v === curWatch) ? [] : [[curWatch, `Toutes les ${intervalText(curWatch)}`]])]
@@ -288,14 +289,19 @@ export async function render({ api, state, params, main, signal }) {
     const plyHelp = h('p', { class: 'notice', id: id('ply-help') }, 'Stockage de playout : destination de « Send to » depuis la fiche d’un média. ',
       'Theia y écrit les fichiers envoyés, mais ne l’indexe jamais et ne le surveille jamais. ',
       'Les personnes autorisées à déposer dans le dossier choisi peuvent envoyer vers ce stockage.');
-    const watchFields = h('div', {},
+    const watchFields = h('div', { class: 'field' },
       h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
       h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
       h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un scan léger du partage ; un intervalle court augmente la charge sur le serveur de fichiers.')));
+    const archivedFields = h('div', { class: 'field' },
+      h('div', { class: 'field field-check' }, archived, h('label', { for: archived.id }, 'Médias déjà archivés')),
+      h('p', { class: 'help', id: id('archived-help') }, 'Pour reprendre une archive existante : les médias trouvés ici apparaissent comme archivés et l’original ne bouge pas. « Restaurer » le copie dans Theia.',
+        creating ? '' : ' Les médias déjà indexés ne changent pas.'));
     const syncMode = () => {
       const ply = form.querySelector('input[name="sto-mode"]:checked')?.value === 'ply';
       plyHelp.hidden = !ply;
       watchFields.hidden = ply;
+      archivedFields.hidden = ply;
       intervalField.hidden = ply;
       folderField.querySelector('label').firstChild.textContent = ply ? 'Dossier des droits d’envoi' : 'Dossier de la médiathèque';
       folderField.querySelector('.help').textContent = ply ? 'Droit de dépôt dans ce dossier requis pour envoyer vers ce stockage (aucun média n’y est classé).'
@@ -334,6 +340,7 @@ export async function render({ api, state, params, main, signal }) {
         intervalField),
       modeChoice,
       plyHelp,
+      archivedFields,
       watchFields,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Connecter le stockage dès l’enregistrement'))),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(st ? `edit-${st.id}` : 'new-storage') }, 'Annuler')));
@@ -398,7 +405,7 @@ export async function render({ api, state, params, main, signal }) {
       if (Object.keys(errors).length) { show(errors, 'Stockage non enregistré'); return; }
       const ply = v.mode === 'ply';
       const body = { name: v.name.trim(), ...connection(v), enabled: enabled.checked, folder_id: v.folder_id,
-        scan_interval_minutes: ply ? 0 : Number(v.scan_interval_minutes), watch_enabled: ply ? false : watch.checked,
+        scan_interval_minutes: ply ? 0 : Number(v.scan_interval_minutes), watch_enabled: ply ? false : watch.checked, archived: ply ? false : archived.checked,
         watch_interval_seconds: Number(watchInterval.value), tags: storageTags(st?.tags, ply) };
       if (v.password) body.password = v.password;
       busy(submit, true, 'Enregistrement…');
@@ -521,6 +528,7 @@ export async function render({ api, state, params, main, signal }) {
     return h('li', { class: 'card ingest-source storage-card', 'data-storage': st.id },
       h('div', { class: 'ingest-head' }, h('h3', {}, st.name), h('span', { class: 'proto-chip' }, PROTOCOLS[st.protocol]?.label || st.protocol),
         badge(STORAGE_STATES, cstate), st.playout ? h('span', { class: 'badge badge-plain badge-ply', title: 'Étiquette ply : stockage de playout' }, 'Playout · ply') : null,
+        st.archived ? h('span', { class: 'badge badge-plain', title: 'Les médias trouvés ici apparaissent comme archivés' }, 'Déjà archivé') : null,
         h('span', { class: 'help' }, st.read_only ? 'Lecture seule' : 'Lecture et écriture')),
       st.enabled && st.state_message ? h('p', { class: st.state === 'error' || st.state === 'offline' ? 'field-error' : 'help', role: st.state === 'error' ? 'alert' : null }, st.state_message) : null,
       h('dl', { class: 'meta' },

@@ -121,11 +121,12 @@ export function expiryInfo(expiresAt, now = Date.now()) {
 const tokenState = (t, now = Date.now()) => (t.revoked_at ? 'Révoqué' : new Date(t.expires_at).getTime() <= now ? 'Expiré' : null);
 
 function premiereSection() {
-  return h('section', { 'aria-labelledby': 'h-premiere' }, h('h2', { id: 'h-premiere' }, 'Panneau Premiere Pro'),
+  const get = (name, label) => h('a', { class: 'btn', href: `/integrations/${name}.ccx`, download: `theia-${name}.ccx` }, label);
+  return h('section', { 'aria-labelledby': 'h-premiere' }, h('h2', { id: 'h-premiere' }, 'Panneaux Premiere Pro et After Effects'),
     h('div', { class: 'card' },
-      h('p', {}, 'Chercher dans Theia, importer un proxy et renvoyer le montage sans quitter Premiere : au renvoi, les masters remplacent les proxys avant l’export.'),
-      h('p', { class: 'help' }, 'Premiere Pro 25.6 ou plus récent. Installez le fichier d’un double-clic, ouvrez Fenêtre → UXP Plugins → Theia, puis collez un token avec les permissions « Lire » et « Déposer ».'),
-      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '/integrations/premiere.ccx', download: 'theia-premiere.ccx' }, 'Télécharger le panneau'))));
+      h('p', {}, 'Chercher dans Theia, importer un proxy et renvoyer le montage sans quitter le logiciel : au renvoi, les masters remplacent les proxys avant l’export.'),
+      h('p', { class: 'help' }, 'Premiere Pro 25.6 ou plus récent, After Effects 27.1 ou plus récent (version bêta d’Adobe). Installez le fichier d’un double-clic, ouvrez le panneau Theia dans le logiciel, puis collez un token avec les permissions « Lire » et « Déposer ».'),
+      h('div', { class: 'actions' }, get('premiere', 'Panneau Premiere Pro'), get('aftereffects', 'Panneau After Effects'))));
 }
 
 async function loadTokens(api, state, section) {

@@ -434,6 +434,14 @@ def test_api_watch_interrupted_when_unmounted_and_validation(api):  # noqa: F811
     assert client.patch(f"/storages/{sid}", headers=h, json={"scan_paused": True}).json()["watch"]["state"] == "paused"
 
 
+def test_api_archived_storage(api):  # noqa: F811
+    client, Session, queue, fake, folders, login, root = api
+    sid, h = make_storage(api), login("admin")
+    assert client.patch(f"/storages/{sid}", headers=h, json={"archived": True}).json()["archived"] is True
+    r = client.patch(f"/storages/{sid}", headers=h, json={"tags": ["ply"], "read_only": False})
+    assert r.json()["playout"] is True and r.json()["archived"] is False                  # un playout n'est jamais indexé
+
+
 def test_api_only_admins_toggle_watch(api):  # noqa: F811
     client, Session, queue, fake, folders, login, root = api
     sid = make_storage(api)

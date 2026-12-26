@@ -111,10 +111,12 @@ def test_refusals_cancel_and_expiry(s3):
     assert client.post("/uploads", headers=h["alice"], json=body).status_code == 409
 
 
-def test_premiere_extension(world):  # noqa: F811
-    r = world[0].get("/integrations/premiere.ccx")
+@pytest.mark.parametrize(("name", "app"), [("premiere", "premierepro"), ("aftereffects", "aftereffects")])
+def test_adobe_extensions(world, name, app):  # noqa: F811
+    r = world[0].get(f"/integrations/{name}.ccx")
     z = zipfile.ZipFile(io.BytesIO(r.content))
     manifest = json.loads(z.read("manifest.json"))
-    assert set(z.namelist()) == {"manifest.json", "index.html", "main.js", "core.js", "config.js", "style.css"}
+    assert set(z.namelist()) == {"manifest.json", "index.html", "main.js", "core.js", "config.js", "style.css", "host.js", f"{name}.js"}
+    assert manifest["host"]["app"] == app and manifest["id"] == f"org.theia.{name}" and f"./{name}.js".encode() in z.read("host.js")
     assert manifest["requiredPermissions"]["network"]["domains"] == ["http://localhost:8000", "http://testserver"]
     assert b"http://localhost:8000" in z.read("config.js") and "mam_pat_" not in r.text

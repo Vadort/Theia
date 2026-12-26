@@ -19,7 +19,7 @@ declare -A MANAGED=(
   [MAM_STORAGE_ROOT]=--storage-root [MAM_ENV]=--env [FFMPEG_MAX_CONTAINERS]=--ffmpeg-max [FFMPEG_MAX_GPU_CONTAINERS]=--ffmpeg-gpu-max [FFMPEG_CONTAINER_CPUS]=--ffmpeg-cpus
   [FFMPEG_NVENC]=--no-gpu [FFMPEG_OPENCL]=--no-gpu [FFMPEG_WHISPER_GPU]=--no-gpu [API_WORKERS]=--api-workers [API_MEMORY]=--api-memory
   [ES_JAVA_OPTS]=--es-heap [ES_MEMORY]=--es-heap [POSTGRES_MEMORY]=--pg-memory [POSTGRES_SHARED_BUFFERS]=--pg-memory
-  [POSTGRES_EFFECTIVE_CACHE_SIZE]=--pg-memory [MINIO_MEMORY]=--minio-memory [INGEST_BIND]=--ingest-bind
+  [POSTGRES_EFFECTIVE_CACHE_SIZE]=--pg-memory [MINIO_MEMORY]=--minio-memory [INGEST_BIND]=--ingest-bind [MOS_BIND]=--mos-bind
   [INGEST_PORT_MIN]=--ingest-ports [INGEST_PORT_MAX]=--ingest-ports [INGEST_PUBLIC_HOST]=--public-host
   [API_DOCS_ENABLED]=--no-swagger [MXL_DOMAIN]=--mxl-domain [GRAFANA_ADMIN_USER]=--grafana-user
   [API_REPLICAS]=--replicas [INDEXER_REPLICAS]=--worker-replicas [TRANSCODER_REPLICAS]=--worker-replicas [MAM_WORKERS]=--worker
