@@ -36,7 +36,7 @@ NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
 
 # Travaux qui lisent le CONTENU du média : sur un subclip, ils ne lisent que le segment (FFmpeg -ss / -to sur l'original
 # ou le proxy). Les autres (copie, dépôt, empreinte, conformité, fichier compagnon…) portent sur le fichier entier.
-CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes", "ocr", "compare"}
+CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes", "ocr", "compare", "master"}
 
 
 def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
@@ -214,7 +214,7 @@ def with_grouped(out: dict, result: dict) -> dict:
 
 # Fichiers produits qui ne sont pas des médias (sous-titres, rapports…) : jamais pris comme « dernier fichier produit »
 # par une brique de traitement audio/vidéo.
-NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "stl", "scc", "txt", "json", "xml", "csv", "pdf", "html", "png"}
+NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "stl", "scc", "txt", "json", "xml", "csv", "pdf", "html", "png", "zip"}
 
 
 PROXY_WAIT_SECONDS = 15
@@ -770,6 +770,12 @@ def _drop_objects(keys: list[str]) -> None:
             log.warning("ancienne pièce jointe non supprimée", extra={"event": "storage_orphans", "orphans": [key]})
 
 
+def package_of(f: dict, name: str) -> dict:
+    """Paquet de plusieurs fichiers (IMF, DCP, Avid) : déposé ou envoyé fichier par fichier, dans un dossier à son nom."""
+    pack = f.get("package")
+    return {"package": {**pack, "folder": os.path.splitext(name)[0] if pack.get("folder") else None}} if pack else {}
+
+
 def _deposit_result(r: dict, storage_id: str) -> dict:
     paths = [f.get("path") for f in r.get("files") or [r]]
     return {"deposited": True, "storage": r.get("storage"), "storage_id": storage_id, "path": r.get("path"), "size": r.get("size"),
@@ -844,6 +850,8 @@ def _run_deposit(ctx: StepContext) -> dict:
             return beside_stem(ctx, asset) + (f".{f['ext']}" if f.get("ext") else "")
         return safe_name(os.path.splitext(f.get("name") or asset.title)[0], f.get("ext"))
     if beside:
+        if files[0].get("package"):
+            raise BrickError("un paquet (IMF, DCP, Avid) se dépose sur un stockage choisi, pas à côté de l'original")
         return write_beside(ctx, [{**f, "name": name_of(f)} for f in files], conflict)
     subdir = render_template(ctx.params.get("subdir") or "", ctx) or None
     if subdir:
@@ -854,7 +862,7 @@ def _run_deposit(ctx: StepContext) -> dict:
             raise BrickError(f"sous-dossier invalide : {exc}") from None
     items = [{"source_key": f["key"], "size": f.get("size"), "filename": name_of(f)} for f in files]
     await_job(ctx, "deposit", {**items[0], **({"files": items} if len(items) > 1 else {}), "storage_id": ctx.params["storage_id"],
-                               "subdir": subdir, "conflict": conflict, "not_media": True},
+                               "subdir": subdir, "conflict": conflict, "not_media": True, **package_of(files[0], name_of(files[0]))},
               {"source": files[0].get("label")})
 
 

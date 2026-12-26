@@ -41,7 +41,8 @@ def test_real_comparison(tmp_path):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=2", "-f", "lavfi", "-i", "sine=d=2", *args,
                         str(tmp_path / name)], check=True)
         return f"src/{name}"
-    files = {"ref": make("ref.mkv", "-c:v", "ffv1", "-c:a", "pcm_s16le"), "same": make("same.mov", "-c:v", "png", "-c:a", "pcm_s16le"),
+    files = {"ref": make("ref.mkv", "-pix_fmt", "yuv420p", "-c:v", "ffv1", "-c:a", "pcm_s16le"), "same": make("same.mov", "-c:v", "png", "-c:a", "pcm_s16le"),
+             "tagged": make("tagged.mkv", "-pix_fmt", "yuv420p", "-vf", "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709", "-c:v", "ffv1", "-c:a", "pcm_s16le"),
              "bad": make("bad.mp4", "-c:v", "mpeg4", "-b:v", "20k", "-vf", "scale=80:-2", "-c:a", "aac")}
 
     class Store:
@@ -59,6 +60,8 @@ def test_real_comparison(tmp_path):
                                               "other_ext": files[other].rsplit(".")[-1], "options": {**OPTIONS, **o}})
     good = run("same", mode="visual")
     assert good["report"]["passed"] and good["measures"]["ssim"] > 0.95 and good["measures"]["frames"] == 50
+    tagged = run("tagged", mode="visual")                       # même image, étiquette de couleur d'un seul côté
+    assert tagged["report"]["passed"] and tagged["measures"]["ssim"] > 0.999
     bad = run("bad", mode="visual")
     assert not bad["report"]["passed"] and bad["measures"]["ssim"] < 0.9
     assert run("ref", mode="exact")["report"]["passed"] and not run("bad", mode="exact")["report"]["passed"]

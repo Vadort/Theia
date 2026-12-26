@@ -45,7 +45,7 @@ PALETTE = {
     "Métadonnées": ("metadata.set", "metadata.read", "metadata.wait", "tags.remove", "asset.rename", "metadata.sidecar",
                     "metadata.write", "markers.add"),
     "Conversion": ("media.transcode", "media.rewrap", "media.convert", "media.upscale", "media.downscale", "media.audiomap",
-                   "media.loudness", "media.timecode"),
+                   "media.loudness", "media.timecode", "media.assemble", "media.master"),
     "Habillage et sous-titres": ("media.overlay", "media.slate", "media.transcribe", "media.subtitles"),
     "Analyse et contrôle": ("media.qc", "media.compare", "media.conform", "media.analyze", "media.detect", "media.pse", "media.ocr", "media.checksum",
                             "report.create"),
@@ -1666,5 +1666,6 @@ import mam.workflows.composition  # noqa: E402,F401
 import mam.workflows.triggers  # noqa: E402,F401
 import mam.workflows.remote_bricks  # noqa: E402,F401
 import mam.workflows.compare_bricks  # noqa: E402,F401
+import mam.workflows.master_bricks  # noqa: E402,F401
 import mam.workflows.tams  # noqa: E402,F401
 import mam.workflows.ocr  # noqa: E402,F401

@@ -143,6 +143,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     }
     case 'media.compare':
       return `${choice('compared', p.compared || 'last')} / ${choice('reference', p.reference || 'original')}`;
+    case 'media.master': return choice('format', p.format || 'avci100');
+    case 'media.assemble': return `${p.mode === 'edl' ? `EDL ${p.edl || 'du média'}` : p.assets || 'médias à choisir'} → ${choice('format', p.format || 'prores').split(' (')[0]}`;
     case 'metadata.write':
       return `${choice('format', p.format || 'xml')} → à côté de l'original`;
     case 'delivery.send': {
@@ -612,7 +614,7 @@ export async function render({ api, state, params, main, signal }) {
         return sel;
       }
       case 'delivery_target': {
-        const list = (options.delivery_targets || []).filter((t) => t.kind !== 'tams');
+        const list = (options.delivery_targets || []).filter((t) => t.kind !== 'tams' && (t.kind !== 'aspera' || canvas.graph.nodes.find((n) => n.id === selectedNode)?.brick === 'delivery.send'));
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, list.length ? '— Choisir une destination —' : 'Aucune destination (Paramètres → Destinations)'),
           list.map((t) => h('option', { value: t.id, selected: t.id === value }, `${t.name} — ${t.kind.toUpperCase()} ${t.where || ''}`)));

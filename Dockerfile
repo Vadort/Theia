@@ -4,6 +4,7 @@
 #   media    : runtime + FFmpeg (indexer/ffprobe, transcoder, ingest SRT, conteneurs des jobs FFmpeg)
 #   mounter  : runtime + outils de montage SMB/NFS (service storage-mounter, seul exécuté en root)
 #   bmx      : compilation des outils MXF de l'EBU (raw2bmx, mxf2raw) — étape de construction seulement
+#   asdcp    : compilation de l'outil DCP asdcp-wrap — étape de construction seulement
 # Dernière étape (image par défaut, `docker build .`) : media, utilisable par tous les services.
 ARG PYTHON_IMAGE=python:3.12-slim
 
@@ -77,6 +78,22 @@ RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.
     && cp /opt/bmx/bin/raw2bmx /opt/bmx/bin/mxf2raw /opt/bmx-run/bin/ \
     && cp -a /opt/bmx/lib*/libbmx.so* /opt/bmx/lib*/libMXF.so* /opt/bmx/lib*/libMXF++.so* /opt/bmx-run/lib/
 
+# --- asdcplib (CineCert, licence BSD) : pistes MXF des DCP (brique « Fichier maître »). Aucun paquet Debian : compilé depuis
+# l'archive de la version publiée, vérifiée par empreinte.
+FROM ${PYTHON_IMAGE} AS asdcp
+ARG ASDCP_VERSION=2_13_2
+ARG ASDCP_SHA256=ee40998f737d5751cf9157c4c416f2ef4f63fc5bdae579afefbb91a3265e6039
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl g++ make cmake libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSL "https://github.com/cinecert/asdcplib/archive/refs/tags/rel_${ASDCP_VERSION}.tar.gz" -o asdcp.tgz \
+    && echo "${ASDCP_SHA256}  asdcp.tgz" | sha256sum -c - \
+    && tar xzf asdcp.tgz && mkdir out && cd out \
+    && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SKIP_RPATH=ON ../asdcplib-* \
+    && make -j"$(nproc)" asdcp-wrap && mkdir -p /opt/asdcp-run/bin /opt/asdcp-run/lib \
+    && cp "$(find . -name asdcp-wrap -type f)" /opt/asdcp-run/bin/ \
+    && find . \( -name 'libasdcp.so*' -o -name 'libkumu.so*' \) -exec cp -a {} /opt/asdcp-run/lib/ \;
+
 # --- FFmpeg (paquet Debian : libx264, SRT, MXF, ProRes, DNxHR…). Les pilotes OpenGL/Mesa et LLVM tirés par le
 # paquet (~200 Mo) ne sont liés ni par ffmpeg ni par ffprobe : chargés à la demande pour l'accélération
 # matérielle Mesa, que Theia n'utilise pas (NVENC et OpenCL passent par les bibliothèques du pilote NVIDIA, fournies
@@ -121,12 +138,15 @@ COPY --from=whisper /opt/whisper/lib /opt/whisper/lib
 COPY --from=whisper /opt/whisper/models /opt/whisper/models
 COPY --from=bmx /opt/bmx-run/bin/ /usr/local/bin/
 COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
+COPY --from=asdcp /opt/asdcp-run/bin/ /usr/local/bin/
+COPY --from=asdcp /opt/asdcp-run/lib/ /usr/local/lib/
 # OpenCL (analyse EBU R 103 du contrôle PAD sur GPU, mam/pad_r103.cl) : chargeur ocl-icd, déjà tiré par FFmpeg ;
 # déclaration de la bibliothèque OpenCL du pilote NVIDIA, fournie au conteneur par le runtime NVIDIA (capacité
 # « compute ») seulement quand un GPU lui est attribué. Sans GPU : aucune plateforme, analyse sur CPU.
 # MediaConch (MediaArea, GPL-3.0+ / MPL-2.0) : brique « Conformité de livraison » (politiques sur les champs MediaInfo).
+# OpenJPEG (BSD) : images JPEG 2000 aux profils IMF et cinéma, que FFmpeg ne sait pas produire.
 # Tesseract (Apache-2.0), français et anglais : brique « Texte à l'image (OCR) », sur le CPU (~64 Mo installés).
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 mediaconch \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 mediaconch libopenjp2-tools \
     libldap2 libgssapi-krb5-2 libxxhash0 liblz4-1 libzstd1 \
     tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
     && mkdir -p /etc/OpenCL/vendors && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd \
@@ -143,7 +163,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburipa
     && LD_LIBRARY_PATH=/opt/pgclient/lib /opt/pgclient/bin/pg_dump --version | grep -q " 18\." \
     && LD_LIBRARY_PATH=/opt/pgclient/lib /opt/pgclient/bin/pg_restore --version >/dev/null \
     && ! (ldd /usr/local/bin/raw2bmx /usr/local/bin/mxf2raw | grep -q "not found") \
-    && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
+    && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1 \
+    && ! (ldd /usr/local/bin/asdcp-wrap /usr/bin/opj_compress | grep -q "not found") \
+    && asdcp-wrap -V >/dev/null 2>&1 && opj_compress -h 2>&1 | grep -q -- "-IMF"
 USER 10001:10001
 
 # --- MXL (Media eXchange Layer) : FACULTATIF, construit seulement par docker-compose.mxl.yml -------------------

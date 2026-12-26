@@ -52,7 +52,7 @@ def all_declared(kind: str) -> dict:
 # --- Swarm ------------------------------------------------------------------------------------------------
 
 def test_no_compose_only_keys_and_images_pinned():
-    for name in [*STACK_FILES, "stack.mxl.yml"]:
+    for name in [*STACK_FILES, "stack.mxl.yml", "stack.aspera.yml"]:
         for svc, spec in (load(name).get("services") or {}).items():
             for key in ("build", "depends_on", "container_name", "privileged", "cap_add", "security_opt", "devices",
                         "mem_limit", "cpus", "restart", "pid", "group_add"):

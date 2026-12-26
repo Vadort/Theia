@@ -112,6 +112,8 @@ Construites par le `Dockerfile` à partir des paquets Debian et des sources offi
 | Python 3.12 (`python:3.12-slim`, Debian) | toutes | PSF-2.0 ; paquets Debian sous leurs licences | image de base |
 | [FFmpeg](https://ffmpeg.org) (paquet Debian, avec libx264) | `media`, `media-mxl` | **GPL-2.0-or-later** | compilé avec des composants GPL |
 | [bmx](https://github.com/ebu/bmx) (EBU), v1.7 | `media`, `media-mxl` | BSD-3-Clause | outils MXF `raw2bmx`, `mxf2raw` |
+| [asdcplib](https://github.com/cinecert/asdcplib) (CineCert), 2.13.2 | `media` | BSD-3-Clause | outil `asdcp-wrap` : pistes MXF des DCP |
+| [OpenJPEG](https://www.openjpeg.org) (paquet Debian `libopenjp2-tools`) | `media` | BSD-2-Clause | `opj_compress` : JPEG 2000 aux profils IMF et cinéma |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 1.2.1, avec CTranslate2 4.9.4, onnxruntime, tokenizers, PyAV | `media` | MIT (CTranslate2 MIT, onnxruntime MIT, tokenizers Apache-2.0, PyAV BSD-3-Clause) | brique « Transcription », environnement séparé `/opt/whisper` |
 | [NVIDIA cuBLAS](https://pypi.org/project/nvidia-cublas-cu12/) 12.8 (`nvidia-cublas-cu12`) | `media` | Licence NVIDIA (propriétaire, redistribution autorisée) — seule exception non libre, comme le pilote NVIDIA | Whisper sur GPU (CTranslate2 en CUDA), `/opt/whisper` ; inutilisé sans GPU NVIDIA |
 | Modèles [Whisper](https://github.com/openai/whisper) base et small (conversion CTranslate2 `Systran/faster-whisper-*`) | `media` | MIT | intégrés à l'image (aucun téléchargement à l'exécution) |

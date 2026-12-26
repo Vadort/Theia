@@ -41,6 +41,8 @@
 # Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`, de ssh).
 # Ingest MXL : MXL_DOMAIN=CHEMIN (domaine de l'hôte, ex. /dev/shm/mxl) dans deploy/swarm/<env>.override.env ajoute
 # stack.mxl.yml (ingest MXL sur le nœud « ingest », domaine créé sur ce nœud ; api : catalogue publié par l'ingest).
+# Aspera (brique « Livrer ») : ASPERA_DIR=CHEMIN (dossier du client IBM Aspera, installé sur chaque worker) au même endroit ajoute
+# stack.aspera.yml.
 # Worker (deux nœuds) : MAM_WORKERS=USER@HÔTE dans deploy/swarm/<env>.override.env (écrit par scripts/install.sh
 # --swarm --worker) ; accès SSH par clé (BatchMode), Docker utilisable par cet utilisateur sur le worker.
 set -euo pipefail
@@ -140,6 +142,13 @@ images() {
   export MAM_IMAGE_MEDIA=${MAM_IMAGE_MEDIA:-${MAM_REGISTRY:-}mam-media:$MAM_TAG}
   export MAM_IMAGE_MOUNTER=${MAM_IMAGE_MOUNTER:-${MAM_REGISTRY:-}mam-mounter:$MAM_TAG}
   export MAM_IMAGE_MEDIA_MXL=${MAM_IMAGE_MEDIA_MXL:-${MAM_REGISTRY:-}mam-media-mxl:$MAM_TAG}
+}
+
+aspera_dir() {   # client IBM Aspera installé par l'administrateur (vide : aucun)
+  local d=${ASPERA_DIR:-}
+  [ -n "$d" ] || d=$(grep -h '^ASPERA_DIR=' "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' || true)
+  [ -z "$d" ] || [[ "$d" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "ASPERA_DIR invalide : $d (chemin absolu attendu)"
+  printf '%s' "$d"
 }
 
 mxl_domain() {   # domaine MXL de l'hôte (vide : MXL désactivé), variable ou fichier de réglages du cluster
@@ -719,6 +728,7 @@ stack_files() {   # $1 : local | prod ; puis options
   [ "$env" != prod ] || [ -z "${MAM_HOST_IPS:-}" ] || files+=(-c "$SWARM_DIR/stack.prod.ip.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
   [ -z "$(mxl_domain)" ] || files+=(-c "$SWARM_DIR/stack.mxl.yml")
+  [ -z "$(aspera_dir)" ] || files+=(-c "$SWARM_DIR/stack.aspera.yml")
   [ -z "${DB_REPLICA_HOST:-}" ] || files+=(-c "$SWARM_DIR/stack.replica.yml")
   printf '%s\n' "${files[@]}"
 }
@@ -744,6 +754,7 @@ cmd_deploy() {
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots; ensure_backup_root
   local dom; dom=$(mxl_domain); [ -z "$dom" ] || ensure_mxl_domain "$dom"
+  ASPERA_DIR=$(aspera_dir); export ASPERA_DIR
   if [ "$env" = prod ]; then check_backend_network; ensure_tls; ensure_dashboard; fi
   # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.
   # L'ancien est retiré juste avant (jobs FFmpeg en cours interrompus puis repris par la file ; aucune donnée perdue).

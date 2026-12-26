@@ -10,6 +10,9 @@ MODES = {"visual": "Ressemblance de l'image (SSIM, PSNR)", "exact": "Image et so
 SSIM_WORST = 0.80          # image isolée sous ce seuil : signalée même si la moyenne est bonne (artefact, image perdue)
 
 
+MATRICES = {"bt709": "bt709", "smpte170m": "smpte170m", "bt470bg": "smpte170m", "bt2020nc": "bt2020nc"}
+
+
 def _rate(s: dict) -> float:
     for key in ("avg_frame_rate", "r_frame_rate"):
         n, _, d = str(s.get(key) or "0/1").partition("/")
@@ -34,15 +37,21 @@ def describe(info: dict) -> dict:
            "video": v is not None}
     if v is not None:
         out |= {"width": int(v.get("width") or 0), "height": int(v.get("height") or 0), "fps": round(_rate(v), 3),
-                "codec": v.get("codec_name"), "ten_bits": "10" in str(v.get("pix_fmt") or "") or "12" in str(v.get("pix_fmt") or "")}
+                "codec": v.get("codec_name"), "matrix": MATRICES.get(v.get("color_space")), "ten_bits": "10" in str(v.get("pix_fmt") or "") or "12" in str(v.get("pix_fmt") or "")}
     return out
 
 
-def visual_args(ref: str, other: str, work: str, a: dict, threads: int = 2) -> list[str]:
+def visual_args(ref: str, other: str, work: str, a: dict, threads: int = 2, b: dict | None = None) -> list[str]:
     """SSIM et PSNR par image, à la taille de la référence ; mesures écrites dans deux fichiers du dossier de travail."""
     pix = "yuv422p10le" if a.get("ten_bits") else "yuv420p"
-    same = f"scale={a['width']}:{a['height']}:flags=bicubic,format={pix},setsar=1,settb=1/90000,setpts=PTS-STARTPTS"
-    graph = (f"[0:v:0]{same},split[r1][r2];[1:v:0]{same},split[c1][c2];"
+    # Couleurs ramenées à la même matrice. Étiquette absente d'un côté : celle de l'autre (sinon FFmpeg convertit à tort).
+    first, second = a.get("matrix"), (b or {}).get("matrix")
+    out = first or second or "bt709"
+
+    def side(own: str | None) -> str:
+        return (f"setparams=colorspace={own or out},scale={a['width']}:{a['height']}:flags=bicubic:out_color_matrix={out},format={pix},"
+                f"setparams=colorspace={out}:color_primaries=bt709:color_trc=bt709,setsar=1,settb=1/90000,setpts=PTS-STARTPTS")
+    graph = (f"[0:v:0]{side(first)},split[r1][r2];[1:v:0]{side(second)},split[c1][c2];"
              f"[c1][r1]ssim=stats_file={os.path.join(work, 'ssim.txt')}:shortest=1[s];"
              f"[c2][r2]psnr=stats_file={os.path.join(work, 'psnr.txt')}:shortest=1[p]")
     return ["-i", ref, "-i", other, "-filter_complex", graph, "-map", "[s]", "-f", "null", "-", "-map", "[p]",

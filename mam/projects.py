@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 # Extension → logiciel affiché.
 PROJECT_KINDS = {"prproj": "Premiere Pro", "aep": "After Effects", "aepx": "After Effects", "drp": "DaVinci Resolve"}
-LUT_KINDS = {"cube", "3dl", "cdl"}       # étalonnage : pièces jointes d'un projet Resolve (`source` = LUT_SOURCE)
+LUT_KINDS = {"cube", "3dl", "cdl", "ale"}       # étalonnage et liste de plans Avid (ALE) : pièces jointes d'un projet Resolve (`source` = LUT_SOURCE)
 LUT_SOURCE = "LUT"
 MAX_PATH = 1000
 MAX_FILE = 2 * 1024 ** 3                 # au-delà : projet gardé, médias non cherchés

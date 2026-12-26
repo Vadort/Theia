@@ -104,12 +104,12 @@ async def _lut_upload(asset_id: uuid.UUID, request: Request, db: Annotated[Sessi
              openapi_extra=multipart_schema(["file"], {"path": {"type": "string", "maxLength": 255, "description": "place dans le dossier du projet ; défaut : LUT/<nom>"}}))
 def add_lut(asset_id: uuid.UUID, upload: Annotated[tuple, Depends(_lut_upload)], db: Annotated[Session, Depends(get_db)],
             storage: Annotated[S3Storage, Depends(get_storage)]) -> AttachmentOut:
-    """Ajoute une LUT (.cube, .3dl, .cdl) à un projet Resolve ; à la même place, elle remplace la précédente. Elle n'a pas de fiche :
+    """Ajoute une LUT (.cube, .3dl, .cdl) ou une liste de plans Avid (.ale) à un projet Resolve ; à la même place, elle remplace la précédente. Elle n'a pas de fiche :
     pièce jointe du projet (`GET /assets/{id}/attachments`, source « LUT »)."""
     principal, asset, form = upload
     size, filename = form.file.size or 0, (form.file.filename or "").strip()
     if extension(filename) not in LUT_KINDS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "LUT attendue : .cube, .3dl ou .cdl")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "fichier attendu : .cube, .3dl, .cdl ou .ale")
     try:
         path = clean_path(form.text("path", 255) or f"LUT/{filename}")
     except ValueError as exc:

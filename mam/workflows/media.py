@@ -1387,7 +1387,8 @@ class MediaRunner:
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
                    "restore": self._restore, "restore_part": self._restore_part, "unarchive": self._unarchive, "ocr": self._ocr,
-                   "tams_send": self._tams_send, "tams_import": self._tams_import, "compare": self._compare}.get(kind)
+                   "tams_send": self._tams_send, "tams_import": self._tams_import, "compare": self._compare,
+                   "master": self._master, "assemble": self._assemble}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -2214,7 +2215,7 @@ class MediaRunner:
             measured = hashes = None
             if o["mode"] == "visual" and a["video"] and b["video"] and abs(a["fps"] - b["fps"]) < 0.02:
                 self._step(job_id, "comparaison des images", 12)
-                self._ff(job_id, cmp.visual_args(ref, other, work, a, self.threads), a["duration"] or None, 12, 98)
+                self._ff(job_id, cmp.visual_args(ref, other, work, a, self.threads, b), a["duration"] or None, 12, 98)
                 text = []
                 for name in ("ssim.txt", "psnr.txt"):
                     with open(os.path.join(work, name), encoding="utf-8", errors="replace") as f:
@@ -2230,6 +2231,14 @@ class MediaRunner:
                         found.append(f.read())
                 hashes = tuple(found)
             return {"report": cmp.evaluate(a, b, o, measured, hashes), "measures": measured or {}}
+
+    def _master(self, job_id, p: dict) -> dict:
+        from mam.workflows import master_run
+        return master_run.master(self, job_id, p)
+
+    def _assemble(self, job_id, p: dict) -> dict:
+        from mam.workflows import master_run
+        return master_run.assemble(self, job_id, p)
 
     def _conform(self, job_id, p: dict) -> dict:
         """Conformité de livraison : MediaConch (lecture de la structure par MediaInfo, aucun décodage)."""
@@ -2324,6 +2333,9 @@ class MediaRunner:
         """Dépôt d'un ou plusieurs fichiers (`files` : liste de {source_key, size, filename}, ex. sidecar et rapport
         d'un Send to) ; résultat du premier, et `files` : résultats de tous. Tous les noms sont vérifiés avant la
         première écriture : un nom déjà pris n'en laisse pas la moitié sur le stockage."""
+        if p.get("package"):
+            from mam.workflows import master_run
+            return master_run.deposit(self, job_id, p)
         items = [{**p, **f} for f in p["files"]] if p.get("files") else [p]
         for item in items:
             name, sid, base, directory = self._deposit_dir(item)
@@ -2463,6 +2475,9 @@ class MediaRunner:
         try:
             with transfer.connect(target) as remote:
                 path = transfer.remote_path(target, p["path"])
+                if p.get("package"):
+                    from mam.workflows import master_run
+                    return master_run.deliver(self, job_id, p, remote, path, target)
                 self._step(job_id, f"envoi vers « {target['name']} »", 1)
                 obj = self.storage.open(p["source_key"])
                 try:

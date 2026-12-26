@@ -17,7 +17,7 @@ from mam.storage_refs import shared_by_others
 from mam.workflows import media, transfer
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext,
                                   _check_right, _require_asset, _text_param, render_template, require_indexed, template_errors)
-from mam.workflows.media_bricks import SOURCES_FILE, await_job, deposit_targets, safe_name, source_file
+from mam.workflows.media_bricks import SOURCES_FILE, await_job, deposit_targets, package_of, safe_name, source_file
 
 COLD_RETRY = timedelta(minutes=30)
 BUSY_RECHECK = timedelta(seconds=15)
@@ -42,7 +42,8 @@ def _rel_path(text: str) -> str:
 def _validate_deliver(db: Session, principal: Principal, params: dict) -> dict:
     errors: dict = {}
     target_id = str(params.get("target_id") or "")
-    if transfer.get_file_target(db, target_id) is None:
+    target = transfer.get_delivery_target(db, target_id)
+    if target is None:
         errors["target_id"] = "choisissez une destination (Paramètres → Destinations)"
     source = params.get("source") or "last"
     if source not in SOURCES_FILE:
@@ -50,6 +51,8 @@ def _validate_deliver(db: Session, principal: Principal, params: dict) -> dict:
     conflict = params.get("conflict") or "fail"
     if conflict not in transfer.CONFLICTS:
         errors["conflict"] = "choix inconnu"
+    elif conflict == "rename" and (target or {}).get("kind") == "aspera":
+        errors["conflict"] = "Aspera ne dit pas si un nom est déjà pris : choisissez « Échouer » ou « Remplacer »"
     out = {"target_id": target_id, "source": source, "conflict": conflict}
     for key in ("subdir", "filename"):
         try:
@@ -76,7 +79,7 @@ def _run_deliver(ctx: StepContext) -> dict:
         name = safe_name(rendered or os.path.splitext(src.get("name") or asset.title)[0], src.get("ext"))
         rel = "/".join(x for x in (_rel_path(render_template(ctx.params.get("subdir") or "", ctx)), name) if x)
         await_job(ctx, "deliver", {"target_id": target["id"], "source_key": src["key"], "size": src.get("size"),
-                                   "path": rel, "conflict": ctx.params.get("conflict", "fail")},
+                                   "path": rel, "conflict": ctx.params.get("conflict", "fail"), **package_of(src, name)},
                   {"source": src.get("label"), "target": target["name"]})
     job = await_job(ctx, "deliver", {})
     r = job.result or {}

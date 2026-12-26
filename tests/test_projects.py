@@ -136,22 +136,22 @@ def test_project_folder_keeps_its_tree_and_luts_have_no_page(env):  # noqa: F811
         return client.post(f"/assets/{target}/luts", headers=who, data=form, files={"file": (name, data, "application/octet-stream")}).status_code
     assert [lut(premiere), lut(media), lut(project, "x.mov"), lut(project, data=b""), lut(project, path="../x.cube"), lut(project, path="a.exe")] == [422, 422, 422, 400, 422, 422]
     assert lut(project, who=login_op()) in (403, 404) and lut(project, who={}) == 401
-    assert [lut(project, data=b"ancienne", path="Étalonnage/log.cube"), lut(project, path="Étalonnage/log.cube"), lut(project, "b.3dl")] == [201] * 3
+    assert [lut(project, data=b"ancienne", path="Étalonnage/log.cube"), lut(project, path="Étalonnage/log.cube"), lut(project, "b.3dl"), lut(project, "plans.ALE", b"Heading\n")] == [201] * 4
     luts = client.get(f"/assets/{project}/attachments", headers=h).json()
-    assert sorted((a["name"], a["source"]) for a in luts) == [("LUT/b.3dl", "LUT"), ("Étalonnage/log.cube", "LUT")]      # même place : remplacée
+    assert sorted((a["name"], a["source"]) for a in luts) == [("LUT/b.3dl", "LUT"), ("LUT/plans.ALE", "LUT"), ("Étalonnage/log.cube", "LUT")]      # même place : remplacée
     one = next(a for a in luts if a["name"].startswith("É"))
     r = client.get(f"/attachments/{one['id']}/download", headers=h)
     assert r.content == b"LUT_3D_SIZE 2" and r.headers["content-disposition"].endswith("''log.cube")
     r = client.get(f"/assets/{project}/project.zip", headers=h)
     assert r.status_code == 200 and "film.drp.zip" in r.headers["content-disposition"], r.text
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        assert z.testzip() is None and sorted(z.namelist()) == ["Audio/voix.wav", "LUT/b.3dl", "Projets/film.drp", "Étalonnage/log.cube"]
+        assert z.testzip() is None and sorted(z.namelist()) == ["Audio/voix.wav", "LUT/b.3dl", "LUT/plans.ALE", "Projets/film.drp", "Étalonnage/log.cube"]
         assert z.read("Étalonnage/log.cube") == b"LUT_3D_SIZE 2"
     assert client.get(f"/assets/{project}/project.zip").status_code == 401
     assert put(media) == 204 and len(client.get(f"/assets/{project}/links", headers=h).json()) == 1
     assert put(media, path="Médias/jt.mxf") == 204                                                # original absent du stockage : l'archive reste complète
     with zipfile.ZipFile(io.BytesIO(client.get(f"/assets/{project}/project.zip", headers=h).content)) as z:
-        assert z.testzip() is None and z.read("FICHIERS MANQUANTS.txt").decode() == "Médias/jt.mxf\n" and len(z.namelist()) == 5
+        assert z.testzip() is None and z.read("FICHIERS MANQUANTS.txt").decode() == "Médias/jt.mxf\n" and len(z.namelist()) == 6
 
 
 def test_two_files_never_share_a_place():

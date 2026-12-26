@@ -35,7 +35,7 @@ EXTRA_TYPES = {
     # projets de montage (mam.projects)
     "prproj": "application/x-premiere-project", "aep": "application/x-aftereffects-project", "aepx": "application/x-aftereffects-project",
     "drp": "application/x-davinci-resolve-project", "drt": "application/x-davinci-resolve-project",
-    "cube": "application/x-lut", "3dl": "application/x-lut", "cdl": "application/x-cdl",
+    "cube": "application/x-lut", "3dl": "application/x-lut", "cdl": "application/x-cdl", "ale": "text/plain",
     "fcpxml": "application/x-fcpxml", "otio": "application/x-otio+json", "edl": "text/x-edl",
 }
 PROJECT_TYPES = tuple(dict.fromkeys(EXTRA_TYPES[ext] for ext in ("prproj", "aep", "drp")))    # Premiere Pro, After Effects, Resolve

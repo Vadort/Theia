@@ -515,7 +515,7 @@ remplace l'aperçu et la vignette. Il n'est relié à aucun média. Sa fiche s'o
 |---|---|
 | **Télécharger**, puis **Déposer une nouvelle version** | sur la ligne du projet, sans ouvrir sa fiche. Le fichier redéposé (même extension) devient la version suivante ; les précédentes restent téléchargeables |
 | **Déposer un dossier de projet** | tout le dossier autour du projet, sous-dossiers compris. Chaque fichier garde sa **place** (`Audio/voix.wav`). Caches de montage et fichiers cachés écartés. Redéposé, le dossier met à jour les fichiers connus (nouvelle version) ; un fichier de même taille est laissé tel quel, sauf le projet |
-| **Ajouter une LUT** (fiche d'un projet Resolve) | `.cube`, `.3dl` ou `.cdl`, 64 Mo au plus. Une LUT n'a **pas de fiche** : elle appartient au projet et est supprimée avec lui. Redéposée à la même place, elle remplace la précédente. Refusée ailleurs que dans un projet Resolve |
+| **Ajouter une LUT** (fiche d'un projet Resolve) | `.cube`, `.3dl`, `.cdl`, ou `.ale` (liste de plans Avid, avec ses valeurs d'étalonnage), 64 Mo au plus. Une LUT n'a **pas de fiche** : elle appartient au projet et est supprimée avec lui. Redéposée à la même place, elle remplace la précédente. Refusée ailleurs que dans un projet Resolve |
 | **Tout le dossier (.zip)** | le projet, ses fichiers et ses LUT, avec la même arborescence. Sans place connue : `Médias/` et `LUT/` |
 | **Retirer** | enlève la ligne de la liste ; le fichier est conservé dans Theia |
 

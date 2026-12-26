@@ -184,6 +184,7 @@ Voir [workflows.md](workflows.md#réglages).
 | `LIVE_PROXY_ENABLED` | `true` | proxy pendant la réception |
 | `LIVE_PROXY_IDLE_SECONDS` | `20` | silence qui termine ce proxy |
 | `MXL_DOMAIN` | `/dev/shm/mxl` | racine MXL sur l'hôte (`--mxl-domain`) |
+| `ASPERA_DIR` | — | dossier du client IBM Aspera sur l'hôte, pour [livrer par Aspera](workflows.md#aspera) |
 
 ### Stockages SMB/NFS
 

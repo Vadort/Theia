@@ -25,8 +25,8 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 SETTING_KEY = "delivery_targets"
-KINDS = {"sftp": "SFTP", "ftps": "FTPS (FTP sur TLS)", "ftp": "FTP (non chiffré)", "s3": "S3 (AWS, MinIO, Ceph…)", "tams": "TAMS"}
-DEFAULT_PORTS = {"sftp": 22, "ftps": 21, "ftp": 21, "s3": None, "tams": None}
+KINDS = {"sftp": "SFTP", "ftps": "FTPS (FTP sur TLS)", "ftp": "FTP (non chiffré)", "s3": "S3 (AWS, MinIO, Ceph…)", "aspera": "Aspera (FASP)", "tams": "TAMS"}
+DEFAULT_PORTS = {"sftp": 22, "ftps": 21, "ftp": 21, "s3": None, "aspera": 22, "tams": None}
 S3_CLASSES = {"": "Par défaut du service", "STANDARD": "Standard", "STANDARD_IA": "Accès peu fréquent",
               "GLACIER_IR": "Glacier (accès instantané)", "GLACIER": "Glacier (restauration en heures)",
               "DEEP_ARCHIVE": "Glacier Deep Archive (restauration en 12 h et plus)"}
@@ -57,12 +57,17 @@ def get_target(db: Session, target_id: str) -> dict | None:
 
 
 def file_targets(db: Session) -> list[dict]:
-    """Destinations où l'on dépose des fichiers (Livrer, Archiver, sauvegardes) : toutes, sauf les serveurs TAMS."""
-    return [t for t in get_targets(db) if t.get("kind") != "tams"]
+    """Destinations qui se lisent et s'écrivent (Livrer, Archiver, sauvegardes, watch folder) : ni TAMS, ni Aspera (envoi seul)."""
+    return [t for t in get_targets(db) if t.get("kind") not in ("tams", "aspera")]
 
 
 def get_file_target(db: Session, target_id: str) -> dict | None:
     return next((t for t in file_targets(db) if t.get("id") == target_id), None)
+
+
+def get_delivery_target(db: Session, target_id: str) -> dict | None:
+    """Destination de la brique « Livrer » : un fichier y est envoyé, jamais relu."""
+    return next((t for t in get_targets(db) if t.get("id") == target_id and t.get("kind") != "tams"), None)
 
 
 def public(t: dict) -> dict:
@@ -135,6 +140,7 @@ class _CountingReader:
 
 class Remote:
     """Connexion à une destination (gestionnaire de contexte). Chemins : remote_path()."""
+    lists = True                         # le serveur dit si un nom est déjà pris
 
     def __init__(self, t: dict):
         self.t = t
@@ -678,6 +684,9 @@ def connect(t: dict, trust_any: bool = False) -> Remote:
         return FtpRemote(t)
     if kind == "s3":
         return S3Remote(t)
+    if kind == "aspera":
+        from mam.workflows.aspera import AsperaRemote
+        return AsperaRemote(t, trust_any=trust_any)
     raise TransferError(f"type de destination inconnu : {kind}")
 
 

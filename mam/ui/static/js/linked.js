@@ -7,7 +7,7 @@ import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
 import { extensionOf, projectKind, projectLogo } from './projectlogo.js';
 
-const LUTS = ['cube', '3dl', 'cdl'];
+const LUTS = ['cube', '3dl', 'cdl', 'ale'];
 const accept = (list) => list.map((e) => `.${e}`).join(',');
 const isLut = (name) => LUTS.includes(extensionOf(name));
 const BUSY = new Set(['pending', 'processing']);
@@ -96,7 +96,7 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
   }
 
   async function addLut(file, onProgress) {
-    if (!isLut(file.name)) throw new Error('Choisissez une LUT : .cube, .3dl ou .cdl.');
+    if (!isLut(file.name)) throw new Error('Choisissez une LUT (.cube, .3dl, .cdl) ou un .ale.');
     await putLut(asset.id, file, null, onProgress);
     formMessage(msg, 'ok', `LUT « ${file.name} » ajoutée au projet.`);
   }

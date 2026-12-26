@@ -28,6 +28,11 @@ Première version publique, en préparation (0.1.0).
 - Sous-titres EBU-STL et SCC (lus et écrits), extraction du Teletext et du CEA-608 contenus dans une vidéo
 - Brique « Comparer deux fichiers » : SSIM et PSNR de chaque image, ou égalité stricte de l'image et du son décodés
 - Watch folder sur un serveur SFTP, FTP ou S3
+- Brique « Fichier maître » : AVC-Intra, JPEG 2000, AS-11 UK DPP, IMF, DCP, médias Avid (OP-Atom)
+- Brique « Assembler » : plusieurs médias bout à bout, ou une EDL CMX 3600
+- Livraison par Aspera (programme `ascp` non fourni)
+- Projets de montage : listes de plans Avid `.ale` acceptées à côté des LUT
+- « Comparer deux fichiers » : une étiquette de couleur absente d'un seul côté n'est plus prise pour une différence d'image
 - HTTPS activé ou désactivé dans Paramètres → Connexions, sans redéployer (installation en production)
 - Pare-feu (`scripts/firewall.sh`) : ports MOS ouverts au seul serveur de rédaction (`--newsroom`), fermés s'il n'y en a pas
 - Stockage SMB : un fichier déposé autrement que par SMB sur un NAS récent (Samba 4.22) n'est plus invisible

@@ -1,0 +1,14 @@
+# Client IBM Aspera de l'administrateur (programme « ascp » et sa licence), lu par le service transcoder pour livrer vers une destination
+# Aspera. Il est propriétaire : Theia ne le fournit pas. Ajouté par scripts/swarm.sh
+# quand ASPERA_DIR est renseigné (deploy/swarm/<env>.override.env) ; le dossier doit exister sur chaque nœud media.
+x-logging: &logging              # journaux Docker bornés, comme les autres services
+  driver: json-file
+  options: {max-size: "50m", max-file: "3"}
+
+services:
+  transcoder:
+    logging: *logging
+    environment:
+      ASPERA_ASCP: ${ASPERA_ASCP:-/opt/aspera/bin/ascp}
+    volumes:
+      - {type: bind, source: "${ASPERA_DIR:?ASPERA_DIR (dossier du client IBM Aspera sur l'hôte)}", target: /opt/aspera, read_only: true}

@@ -463,7 +463,7 @@ def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_d
 class TargetIn(BaseModel):
     id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["sftp", "ftps", "ftp", "s3", "tams"]
+    kind: Literal["sftp", "ftps", "ftp", "s3", "aspera", "tams"]
     host: str | None = Field(None, max_length=255, description="SFTP / FTP : serveur")
     port: int | None = Field(None, ge=1, le=65535)
     username: str | None = Field(None, max_length=200, description="identifiant ; S3 : clé d'accès (access key)")
@@ -473,6 +473,8 @@ class TargetIn(BaseModel):
     base_path: str | None = Field(None, max_length=500, description="dossier de base distant ; S3 : préfixe des clés")
     host_key: str | None = Field(None, max_length=100, pattern=r"^(SHA256:[A-Za-z0-9+/]{43})?$",
                                  description="SFTP : empreinte de la clé du serveur (SHA256:…), voir « Tester »")
+    udp_port: int | None = Field(None, ge=1, le=65535, description="Aspera : port UDP du transfert (vide : 33001)")
+    rate_mbps: int | None = Field(None, ge=1, le=100000, description="Aspera : débit maximal en Mbit/s (vide : 100)")
     passive: bool = Field(True, description="FTP : mode passif")
     verify_tls: bool = Field(True, description="FTPS / S3 : vérifier le certificat")
     endpoint_url: str | None = Field(None, max_length=500, description="S3 : adresse du service (vide : AWS) ; TAMS : adresse de l'API")
@@ -490,6 +492,8 @@ class TargetOut(BaseModel):
     username: str | None = None
     base_path: str | None = None
     host_key: str | None = None
+    udp_port: int | None = None
+    rate_mbps: int | None = None
     passive: bool = True
     verify_tls: bool = True
     endpoint_url: str | None = None
@@ -590,8 +594,10 @@ def put_delivery_targets(body: TargetsIn, db: Annotated[Session, Depends(get_db)
             if not t.host:
                 raise field_error(["items", i, "host"], "serveur requis")
             item.update(endpoint_url=None, bucket=None, region=None, storage_class=None)
-            if t.kind != "sftp":
+            if t.kind not in ("sftp", "aspera"):
                 item["host_key"] = None
+        if t.kind != "aspera":
+            item.update(udp_port=None, rate_mbps=None)
         if t.secret is None:
             item["secret"] = _kept_secret(old.get(t.id), item, lambda x: (
                 x.get("kind"), (x.get("host") or "").lower(), x.get("port"), _origin(x.get("endpoint_url"))), ["items", i, "secret"])

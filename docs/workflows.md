@@ -250,6 +250,8 @@ média est remplacé par le résultat ; un média existant n'est jamais modifié
 | **Pistes audio** | réorganise, extrait ou mixe les canaux |
 | **Correction de sonie** | EBU R 128 (−23 LUFS), PAD, ATSC A/85, web ou cible libre ; sorties « dans la tolérance » / « hors tolérance » |
 | **Timecode** | impose, décale ou reprend le timecode, sans réencoder ; `HH:MM:SS;II` : drop frame |
+| [**Assembler**](#assembler) | plusieurs médias bout à bout, ou une EDL, dans un seul fichier |
+| [**Fichier maître**](#fichier-maître) | AVC-Intra, JPEG 2000, AS-11, IMF, DCP, médias Avid |
 
 **Transcoder.** Choisir un **profil** remplit tous les réglages ; en modifier un le passe en « Personnalisé ». Vos propres profils se créent dans **Paramètres → Workflows → Profils d'encodage** : ils
 s'ajoutent à cette liste et au « Format de sortie » des briques Incrustation, Conversion, Slate et Sous-titres. En modifier un s'applique aux jobs lancés ensuite, sans toucher aux workflows. L'éditeur ne propose que ce qui va ensemble. H.264
@@ -282,6 +284,40 @@ et H.265 utilisent la carte NVIDIA si elle est disponible ; AV1 est toujours fai
 | `silence` | piste muette |
 
 Pour passer la VO (canaux 3 et 4) devant la VF : `3+4` sur la première ligne, `1+2` sur la seconde.
+
+#### Fichier maître
+
+| Format | Fichiers | Remarque |
+|---|---|---|
+| AVC-Intra 100 et 50 | un MXF OP1a | 1080i ou 1080p, comme la source ou au choix |
+| JPEG 2000 | un MXF OP1a | 4:2:2 10 bits, progressif, 200 Mb/s au plus |
+| AS-11 UK DPP HD | un MXF | 1080i25 ; producteur, distributeur, année et contact obligatoires |
+| IMF application 2E | un dossier | HD, progressif, son stéréo ou 5.1 |
+| DCP cinéma 2K | un dossier | Flat, Scope ou conteneur entier, son 5.1, couleurs converties en X'Y'Z' ; non chiffré |
+| Avid | un dossier de MXF OP-Atom | DNxHD ou AVC-Intra 100, une piste par fichier |
+
+- L'image n'est jamais étirée : bandes noires s'il le faut. Une source à 50 ou 60 images/s donne 25 ou 30 images/s, ou de l'entrelacé.
+- Source HDR ou BT.2020 : placer d'abord **Conversion cadence et couleur**. La sonie n'est pas corrigée : placer d'abord **Correction de sonie**.
+- JPEG 2000, IMF et DCP passent par le processeur : environ une image par seconde et par cœur, soit plusieurs heures pour un programme long.
+- IMF, DCP et Avid sont faits de plusieurs fichiers. **Déposer sur un stockage** et **Livrer** les copient dans un dossier au nom du média ; le fichier
+  d'index arrive en dernier. Les médias Avid vont directement dans le dossier choisi : indiquer par exemple `Avid MediaFiles/MXF/3`.
+- Avant la première livraison d'un format, faire valider un fichier par le destinataire : chaque diffuseur ajoute ses propres règles.
+
+#### Assembler
+
+| Réglage | Effet |
+|---|---|
+| Le média puis d'autres médias | liste d'ID courts, dans l'ordre, avec un noir entre les plans si besoin |
+| Une EDL (CMX 3600) | le média du workflow, ou une EDL donnée par son ID court |
+
+Chaque plan est encodé une seule fois, à la taille et à la cadence du premier plan ou à celles choisies.
+
+Dans une EDL, chaque plan est retrouvé par son nom (`FROM CLIP NAME`, puis `SOURCE FILE`, puis la bobine) : ID court, nom de fichier ou titre. Si plusieurs médias
+portent ce nom, celui du dossier de l'EDL est pris ; sinon le job échoue et donne les ID possibles.
+
+- Les timecodes source sont ceux du fichier. Un trou dans le montage devient du noir.
+- Une seule piste image ; le son suit l'image. Les événements de son seul sont ignorés, et signalés.
+- Fondus et volets : refusés, ou remplacés par une coupe, au choix. Un changement de vitesse est refusé.
 
 ### Habillage et sous-titres
 
@@ -374,7 +410,7 @@ brique : pour un autre workflow, les recopier. Le profil PAD de **Send to** (CST
 |---|---|
 | **Send to** | livre au playout le **dernier fichier produit** (l'original s'il n'y en a pas) ou l'original, au choix, au profil PAD ou sans contrôle ([ingest.md](ingest.md#send-to-envoi-vers-le-playout)) ; options : métadonnées, sous-titres et rapport à côté |
 | **Déposer sur un stockage** | copie un fichier sur un stockage SMB/NFS en écriture. **Il n'est pas indexé** : pour cela, Créer un asset ou Copie physique |
-| [**Livrer (SFTP / FTP / S3)**](#livrer-archiver-restaurer) | envoie un fichier vers une destination distante |
+| [**Livrer (SFTP / FTP / S3)**](#livrer-archiver-restaurer) | envoie un fichier vers une destination distante, [Aspera](#aspera) compris |
 | [**Envoyer vers TAMS** / **Importer depuis TAMS**](#tams) | échange avec un autre serveur TAMS |
 | [**Appel d'API**](#appel-dapi) | appelle un hôte autorisé |
 | **Notification** | courriel ou salon Matrix (**Paramètres → Notifications**) |
@@ -390,6 +426,18 @@ Les serveurs **SFTP**, **FTPS**, **FTP** (en clair, à éviter) et **S3** se rè
 - Un dossier de base sans `/` au début part du dossier du compte.
 - Les secrets sont chiffrés et jamais réaffichés ; changer d'adresse demande de les ressaisir.
 - Une destination employée, ou qui contient des archives, ne peut pas être retirée.
+
+##### Aspera
+
+Aspera (IBM) sert à **livrer** seulement : ni archive, ni sauvegarde, ni watch folder. Son programme `ascp` est propriétaire et sous licence ; Theia ne le fournit pas.
+
+1. Installer le client IBM Aspera, avec sa licence, sur chaque nœud media.
+2. Indiquer son dossier (celui qui contient `bin/ascp`) dans `ASPERA_DIR` : `deploy/swarm/<env>.override.env` sous Swarm ; avec Compose, `.env`, et ajouter
+   `docker-compose.aspera.yml` à `COMPOSE_FILE`. Redéployer.
+3. Dans **Paramètres → Destinations**, choisir **Aspera (FASP)** : port SSH, port UDP (33001), débit maximal (100 Mbit/s par défaut).
+
+**Tester** vérifie le serveur et les identifiants ; le port UDP n'est essayé qu'au premier envoi. Un envoi coupé reprend où il en était. Avec « Échouer », un fichier déjà
+présent n'est pas remplacé, mais Aspera ne le signale pas ; « Renommer » n'est pas possible.
 
 **Archiver** envoie l'original, le vérifie, puis le retire de Theia. Le proxy, la vignette et les métadonnées restent ; le média porte une bille orange (**archivé**).
 
