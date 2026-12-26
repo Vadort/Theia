@@ -5,6 +5,7 @@
 // Confirmation seulement pour les déplacements sensibles (plusieurs médias, ou accès différents).
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { accessLabel, formatBytes, formatDate, mediaTypeLabel } from '../format.js';
+import { beginDrag, draggedAssets } from '../drag.js';
 import { buildTree, can, canMoveTo, folderPath, hasCap } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { stateDots } from '../marks.js';
@@ -57,6 +58,7 @@ export async function render(ctx) {
   let items = [];
   let dragged = null;            // médias en cours de glissement
   let undo = null;
+  let endLook = null;            // remet l'aspect des lignes emportées
 
   const reload = async (id = params.id) => {
     await refreshFolders(api);
@@ -122,6 +124,8 @@ export async function render(ctx) {
   };
   const endDrag = () => {
     dragged = null;
+    if (endLook) endLook();
+    endLook = null;
     main.classList.remove('drag-active');
     for (const t of targets()) t.classList.remove('drop-ok', 'drop-no', 'drop-hover');
     replace(dropStatus);
@@ -307,10 +311,9 @@ export async function render(ctx) {
         tr.setAttribute('draggable', 'true');
         tr.classList.add('is-draggable');
         tr.addEventListener('dragstart', (e) => {
-          dragged = selected.has(a.id) && selected.size > 1 ? items.filter((x) => selected.has(x.id)) : [a];
-          e.dataTransfer.setData('application/x-mam-asset', dragged.map((x) => x.id).join(','));
-          e.dataTransfer.effectAllowed = 'move';
-          startDrag();
+          dragged = draggedAssets(a, items, selected);
+          endLook = beginDrag(e, dragged, (id) => contents.querySelector(`[data-asset="${id}"]`));
+          setTimeout(() => { if (dragged) startDrag(); });      // changer la page pendant « dragstart » annule le geste (Chrome)
         });
         tr.addEventListener('dragend', endDrag);
       }

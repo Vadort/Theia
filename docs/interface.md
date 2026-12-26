@@ -81,9 +81,11 @@ La page s'actualise toute seule.
 
 **Parcourir**
 
-- Affichage en liste ou en mosaïque, arborescence des dossiers à gauche.
+- Affichage en liste ou en mosaïque, arborescence des dossiers à gauche. La flèche en haut de cette colonne, ou la touche **E**, la replie pour laisser plus de place
+  aux médias ; le choix est gardé sur ce poste.
 - **Panneau d'aperçu** : lecture du proxy sans quitter la liste. Un double-clic ouvre la fiche.
-- Glisser un média sur un dossier le déplace (droit de modification sur les deux dossiers).
+- Glisser un média sur un dossier le déplace (droit de modification sur les deux dossiers). Partir d'un média coché emporte toute la sélection. Les dossiers possibles
+  sont en vert, la colonne repliée s'ouvre le temps du geste, et **Annuler le déplacement** remet chaque média dans son dossier d'origine.
 
 **Billes affichées sur un média** (leur nom apparaît au survol ; un traitement en attente, en cours ou en échec reste écrit)
 
@@ -302,6 +304,7 @@ Mêmes gestes dans Médias, dans un dossier et dans Utilisateurs.
 | Geste | Effet |
 |---|---|
 | **↑** / **↓**, **Entrée**, **Échap** | dans Médias : parcourir avec l'aperçu, ouvrir la fiche, fermer l'aperçu |
+| **E** | dans Médias : replier ou déplier les dossiers |
 | Case de la ligne, **Espace**, **Ctrl + clic** (⌘ sur Mac) | coche ou décoche cet élément |
 | **Maj + clic**, **Maj + Espace** | ajoute la plage depuis le dernier élément coché ou décoché, dans l'ordre affiché |
 | **Ctrl + A** (⌘ + A) dans la liste | sélectionne tous les éléments affichés |

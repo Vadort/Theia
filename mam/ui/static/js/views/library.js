@@ -7,8 +7,10 @@ import { announce, confirmDialog, errorState, formMessage, h, loadingState, page
 import { idWithCopy } from '../copy.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
   selectionState, summarizeBulk } from '../bulk.js';
+import { beginDrag, draggedAssets, dropPlan } from '../drag.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
+import { translate } from '../i18n.js';
 import { buildTree, can, canMoveTo, canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
 import { assetMarks, dotsLegend, marksOf, stateDots } from '../marks.js';
@@ -22,6 +24,7 @@ import { savedSearchBar } from '../saved-searches.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
+const FOLDERS_KEY = 'theia.library.foldersFolded';
 /** Filtres des champs Oui / non : « pad=oui;pret=non » → { pad: 'oui', pret: 'non' } (anciens liens). Fonction pure (testée). */
 export function parseBools(text) {
   const out = {};
@@ -112,62 +115,85 @@ export async function render({ api, state, params, main, signal, navigate }) {
   // --- Arborescence (et cibles du glisser-déposer) ---
   const treeNav = h('nav', { class: 'card', 'aria-label': 'Dossiers' }, h('h2', { class: 'visually-hidden' }, 'Dossiers'));
   const moveMsg = h('div', { 'aria-live': 'polite' });
-  let dragged = null;   // asset en cours de glissement (dragover ne donne pas accès aux données)
+  let dragged = null;   // médias en cours de glissement (dragover ne donne pas accès aux données)
+  let endLook = null;
+  let reopened = false;   // colonne repliée, ouverte le temps du glissement
   const targets = () => [...treeNav.querySelectorAll('button[data-folder]')];
+  const planFor = (folderId) => dropPlan(dragged, folderById(folderId), state.folders, state.me);
   const markTargets = () => {
     treeNav.classList.add('drag-active');
+    layout.classList.add('is-moving');
+    if (foldersFolded) { reopened = true; foldFolders(false, false); }
     for (const b of targets()) {
-      const ok = canMoveTo(dragged, folderById(b.dataset.folder), state.folders, state.me);
+      const { ok } = planFor(b.dataset.folder);
       b.classList.toggle('drop-ok', ok);
       b.classList.toggle('drop-no', !ok);
-      b.title = ok ? `Déposer ici pour classer « ${dragged.title} » dans ce dossier` : 'Impossible : droit « Modification » requis (ou dossier actuel)';
     }
   };
   const clearTargets = () => {
     dragged = null;
+    if (endLook) endLook();
+    endLook = null;
     treeNav.classList.remove('drag-active');
-    for (const b of targets()) { b.classList.remove('drop-ok', 'drop-no', 'drop-hover'); b.removeAttribute('title'); }
+    layout.classList.remove('is-moving');
+    if (reopened) { reopened = false; foldFolders(true, false); }
+    for (const b of targets()) b.classList.remove('drop-ok', 'drop-no', 'drop-hover');
   };
-  const moveTo = async (asset, target) => {
-    try {
-      await api.moveAsset(asset.id, target.id);
-      const text = `« ${asset.title} » classé dans « ${target.name} ».`;
-      formMessage(moveMsg, 'ok', text);
-      announce(text);
-      await load();
-    } catch (err) { formMessage(moveMsg, 'error', `Déplacement impossible : ${err.message}`); }
+  /** Classe des médias dans un dossier ; « Annuler le déplacement » remet chacun dans son dossier d'origine. */
+  const moveTo = async (assets, target) => {
+    formMessage(moveMsg, 'info', assets.length > 1 ? `Déplacement de ${assets.length} médias…` : 'Déplacement…');
+    const result = await runEach(assets.map((a) => a.id), (id) => api.moveAsset(id, target.id));
+    const done = assets.filter((a) => result.succeeded.includes(a.id));
+    const title = (id) => `« ${assets.find((a) => a.id === id)?.title ?? id} »`;
+    const { kind, text, reasons } = summarizeBulk(result, { verb: 'classé', where: ` dans « ${target.name} »`, one: 'média', many: 'médias', nameOf: title });
+    formMessage(moveMsg, kind, assets.length === 1 && done.length ? `« ${assets[0].title} » classé dans « ${target.name} ».` : text);
+    const details = failureDetails(reasons);
+    if (details) moveMsg.append(details);
+    if (done.length) {
+      moveMsg.firstChild.append(' ', h('button', { type: 'button', class: 'btn btn-small', id: 'undo-move', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        const back = await runEach(done.map((a) => a.id), (id) => api.moveAsset(id, done.find((a) => a.id === id).folder_id));
+        const r = summarizeBulk(back, { verb: 'remis', where: ' à sa place', one: 'média', many: 'médias', nameOf: title });
+        formMessage(moveMsg, r.kind, r.kind === 'ok' ? 'Déplacement annulé.' : r.text);
+        const refused = failureDetails(r.reasons);
+        if (refused) moveMsg.append(refused);
+        announce('Déplacement annulé.');
+        await load();
+      } }, 'Annuler le déplacement'));
+    }
+    announce(text);
+    done.forEach((a) => checked.delete(a.id));
+    await load();
   };
   const dropTarget = (btn, folderNode) => {
-    btn.addEventListener('dragover', (e) => {
+    const over = (e) => {
       if (!dragged) return;
-      if (canMoveTo(dragged, folderById(folderNode.id), state.folders, state.me)) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        btn.classList.add('drop-hover');
-      } else {
-        e.dataTransfer.dropEffect = 'none';
-      }
-    });
-    btn.addEventListener('dragleave', () => btn.classList.remove('drop-hover'));
+      const { ok } = planFor(folderNode.id);
+      e.dataTransfer.dropEffect = ok ? 'move' : 'none';
+      if (ok) { e.preventDefault(); btn.classList.add('drop-hover'); }
+    };
+    btn.addEventListener('dragenter', over);
+    btn.addEventListener('dragover', over);
+    btn.addEventListener('dragleave', (e) => { if (!btn.contains(e.relatedTarget)) btn.classList.remove('drop-hover'); });
     btn.addEventListener('drop', (e) => {
       e.preventDefault();
-      const asset = dragged;
+      if (!dragged) return;
+      const { ok, moving } = planFor(folderNode.id);
       clearTargets();
-      if (asset) moveTo(asset, folderById(folderNode.id));
+      if (ok) moveTo(moving, folderById(folderNode.id));
     });
     return btn;
   };
-  /** Rend un média glissable si l'on peut le modifier dans son dossier actuel. */
+  /** Rend un média glissable si l'on peut le modifier dans son dossier actuel. Coché : toute la sélection suit. */
   const draggable = (el, asset) => {
     const source = folderById(asset.folder_id);
     if (!source || !can(source.rights, 'edit')) return el;
     el.setAttribute('draggable', 'true');
     el.classList.add('is-draggable');
     el.addEventListener('dragstart', (e) => {
-      dragged = asset;
-      e.dataTransfer.setData('application/x-mam-asset', asset.id);
-      e.dataTransfer.effectAllowed = 'move';
-      markTargets();
+      dragged = draggedAssets(asset, items, checked);
+      endLook = beginDrag(e, dragged, (id) => results.querySelector(`[data-asset="${id}"]`));
+      setTimeout(() => { if (dragged) markTargets(); });      // changer la page pendant « dragstart » annule le geste (Chrome)
     });
     el.addEventListener('dragend', clearTargets);
     return el;
@@ -180,6 +206,32 @@ export async function render({ api, state, params, main, signal, navigate }) {
     h('li', {}, h('button', { type: 'button', 'aria-current': params.folder ? null : 'true', onclick: () => go({ folder: undefined }) },
       icon('media', { size: 16 }), 'Tous mes dossiers')),
     buildTree(state.folders).map(node)));
+
+  // Colonne repliable (bouton ou touche E, comme les panneaux des workflows) : plus de place pour les médias. Choix gardé sur ce poste.
+  let foldersFolded = false;
+  try { foldersFolded = localStorage.getItem(FOLDERS_KEY) === '1'; } catch { /* stockage indisponible */ }
+  const foldButton = h('button', { type: 'button', class: 'btn btn-small btn-quiet wf-fold', 'aria-controls': 'library-folders', 'aria-keyshortcuts': 'E',
+    onclick: () => foldFolders(!foldersFolded) });
+  treeNav.prepend(foldButton);
+  treeNav.querySelector('.tree').id = 'library-folders';
+  function foldFolders(on, save = true) {
+    foldersFolded = on;
+    if (save) try { localStorage.setItem(FOLDERS_KEY, on ? '1' : '0'); } catch { /* stockage indisponible */ }
+    const label = on ? 'Déplier les dossiers' : 'Replier les dossiers';
+    foldButton.setAttribute('aria-expanded', String(!on));
+    foldButton.setAttribute('aria-label', label);
+    foldButton.title = `${translate(label)} (E)`;
+    replace(foldButton, icon('chevron', { cls: `wf-fold-icon wf-fold-side${on ? ' wf-folded' : ''}` }));
+    treeNav.querySelector('.tree').hidden = on;
+    layout.classList.toggle('folders-folded', on);
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 'e' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || document.querySelector('dialog[open]')) return;
+    const el = document.activeElement;
+    if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+    e.preventDefault();
+    foldFolders(!foldersFolded);
+  }, { signal });
 
   // --- Recherche et filtres (une ligne) ---
   const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots, ID…',
@@ -227,6 +279,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const results = h('section', { 'aria-labelledby': 'h-results', class: 'results' }, loadingState('Recherche en cours…'));
   const pane = h('aside', { class: 'card preview-pane', 'aria-labelledby': 'pane-title', hidden: true });
   const layout = h('div', { class: 'library' }, treeNav, h('div', {}, form, moveMsg, results), pane);
+  foldFolders(foldersFolded, false);
   const breadcrumb = folder ? h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
     h('li', {}, h('a', { href: '#/library' }, 'Tous mes dossiers')),
     folderPath(state.folders, folder.id).map((f) => h('li', {}, f.id === folder.id

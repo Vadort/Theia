@@ -371,8 +371,16 @@ a.home-title:hover, .home-tile:hover .home-title, .home-row:hover .home-title { 
 @media (max-width: 1500px) {
   .library.with-preview { grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); }
   .library.with-preview > nav.card { display: none; }
+  .library.with-preview.is-moving { grid-template-columns: 230px minmax(0, 1fr); }      /* glissement : les dossiers prennent la place de l'aperçu */
+  .library.with-preview.is-moving > nav.card { display: block; }
+  .library.with-preview.is-moving > .preview-pane { display: none; }
 }
-@media (max-width: 860px) { .library, .library.with-preview { grid-template-columns: minmax(0, 1fr); } .library > nav.card { position: static; max-height: 14rem; } }
+.library.folders-folded { grid-template-columns: 2.4rem minmax(0, 1fr); }
+.library.folders-folded > nav.card { padding: .5rem 0; }
+.library.folders-folded .wf-fold { float: none; margin: 0 auto; display: flex; }
+@media (min-width: 1501px) { .library.folders-folded.with-preview { grid-template-columns: 2.4rem minmax(0, 1fr) minmax(340px, 400px); } }
+@media (max-width: 1500px) { .library.folders-folded.with-preview { grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); } }
+@media (max-width: 860px) { .library, .library.with-preview, .library.folders-folded, .library.folders-folded.with-preview { grid-template-columns: minmax(0, 1fr); } .library > nav.card { position: static; max-height: 14rem; } }
 .library > nav.card { padding: .5rem; position: sticky; top: calc(var(--topbar-h) + .75rem); max-height: calc(100vh - var(--topbar-h) - 1.5rem); overflow: auto; }
 .tree { list-style: none; margin: 0; padding: 0; }
 .tree ul { list-style: none; margin: 0; padding-left: .85rem; }
@@ -644,10 +652,15 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 /* Glisser-déposer */
 .is-draggable { cursor: grab; }
 .is-draggable:active { cursor: grabbing; }
-.tree.drag-active, .drag-active .tree { outline: 2px dashed var(--border-strong); outline-offset: 4px; }
-.tree button.drop-ok { outline: 2px dashed var(--ok); outline-offset: -2px; background: var(--ok-bg); }
-.tree button.drop-no { opacity: .5; cursor: not-allowed; }
-.tree button.drop-hover { outline-style: solid; outline-width: 2px; font-weight: 700; }
+.is-dragged { opacity: .4; }
+.drag-label { position: fixed; top: -200px; left: 0; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .4rem .75rem; border-radius: var(--radius);
+  background: var(--primary-strong); color: var(--primary-text); font-size: .9rem; }
+.drag-active .tree button, .drag-active [data-drop] { transition: background .12s, opacity .12s; }
+.drag-active .tree button > *, .drag-active [data-drop].drop-ok > .icon { pointer-events: none; }
+.tree button.drop-ok, .drag-active [data-drop].drop-ok { background: var(--ok-bg); }
+.tree button.drop-no, .drag-active [data-drop].drop-no { opacity: .4; }
+.tree button.drop-hover, .drag-active [data-drop].drop-hover { background: var(--ok); color: var(--bg); font-weight: 650; }
+.tree button.drop-hover .icon, .drag-active [data-drop].drop-hover .icon { color: inherit; }
 
 /* --- Ingest ------------------------------------------------------------------------------------ */
 .ingest-sources { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
@@ -828,9 +841,6 @@ main:has(.mini-player) { padding-bottom: 22rem; }
 .selection-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; padding: .45rem .6rem; border-radius: var(--radius); background: var(--primary-soft); }
 .drop-status { margin: .25rem 0; }
 .drop-status:empty { display: none; }
-.drag-active [data-drop].drop-ok { outline: 2px dashed var(--ok); outline-offset: -2px; background: var(--ok-bg); }
-.drag-active [data-drop].drop-no { opacity: .5; cursor: not-allowed; }
-.drag-active [data-drop].drop-hover { outline-style: solid; outline-width: 2px; font-weight: 700; }
 /* Aperçu ouvert : la liste garde l'essentiel (titre, statut, durée, taille), sans défilement horizontal. */
 .library.with-preview .media-table th:nth-child(3), .library.with-preview .media-table td:nth-child(3),
 .library.with-preview .media-table th:nth-child(7), .library.with-preview .media-table td:nth-child(7) { display: none; }

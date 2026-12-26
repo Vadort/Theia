@@ -180,7 +180,7 @@ function shortcutsHelp() {
   if (document.querySelector('dialog[open]')) return;
   const rows = [['/', 'Aller à la recherche'], ['?', 'Afficher cette aide'],
     ['↑ ↓', 'Médias : changer de média sélectionné (aperçu)'], ['Entrée', 'Médias : ouvrir la fiche du média sélectionné'],
-    ['Échap', 'Fermer l’aperçu, un menu ou une fenêtre'],
+    ['E', 'Médias : replier / déplier les dossiers'], ['Échap', 'Fermer l’aperçu, un menu ou une fenêtre'],
     ['Espace / K', 'Lecteur : lecture / pause'], ['J / L', 'Lecteur : reculer / avancer de 5 s'],
     ['← →', 'Lecteur : image précédente / suivante'], ['Maj + ← →', 'Lecteur : reculer / avancer d’1 s'],
     ['Début / Fin', 'Lecteur : début / fin du média'], ['M', 'Lecteur : couper / rétablir le son'], ['↑ / ↓', 'Lecteur (survolé) : volume ±5 %'],
