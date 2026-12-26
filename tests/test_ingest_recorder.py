@@ -630,7 +630,8 @@ def test_real_rtmp_wrong_key_refused_then_rec_and_stop(env):
         time.sleep(2)
         _arm(Session, ids, False)
         _wait(lambda: recordings(Session)[0].status == "finalizing", 5)
-        assert sender.poll() is None and _state(Session, ids) == "connected"
+        _wait(lambda: _state(Session, ids) == "connected", 5)
+        assert sender.poll() is None
         sender.wait(15)
         _wait(lambda: _state(Session, ids) == "listening", 5)               # prête pour une reconnexion
     finally:

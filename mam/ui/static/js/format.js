@@ -127,6 +127,8 @@ export const AUDIT_LABELS = {
   saved_search_deleted: 'Recherche enregistrée supprimée', ldap_config_updated: 'Annuaire : réglages modifiés',
   ldap_test: 'Annuaire : test de connexion', ldap_sync_requested: 'Annuaire : synchronisation demandée', ldap_sync: 'Annuaire : synchronisation',
   ldap_user_created: 'Annuaire : compte créé', ldap_user_updated: 'Annuaire : compte modifié', ldap_user_disabled: 'Annuaire : compte désactivé',
+  two_factor_enabled: 'Double authentification activée', two_factor_disabled: 'Double authentification désactivée',
+  two_factor_recovery_renewed: 'Codes de secours renouvelés', two_factor_reset: 'Double authentification réinitialisée',
   loadtest_prepared: 'Test de charge préparé', loadtest_purged: 'Test de charge nettoyé',
 };
 
