@@ -2083,7 +2083,11 @@ class MediaRunner:
         spoken = next((str((s.get("tags") or {}).get("language") or "") for s in info.get("streams") or []
                        if s.get("codec_name") == "dvb_teletext"), "")
         if "-txt_page" in args and "," in spoken and not page:
-            raise JobFailed(f"plusieurs sous-titres Teletext dans cette vidéo ({spoken.replace(',', ', ')}) : indiquez la page")
+            from mam.indexer.probe import teletext_pages
+            pages = teletext_pages(src)
+            if len({n for _, n in pages}) != 1:                    # une seule page de sous-titres : prise sans la demander
+                listed = ", ".join(f"{lang} {n}".strip() for lang, n in pages) or spoken.replace(",", ", ")
+                raise JobFailed(f"plusieurs sous-titres Teletext dans cette vidéo ({listed}) : indiquez la page")
         self._step(job_id, "extraction des sous-titres", 7)
         self._ff(job_id, args, self._seconds(info), 7, 9)
         with open(out, encoding="utf-8", errors="replace") as f:

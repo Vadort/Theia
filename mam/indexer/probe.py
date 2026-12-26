@@ -38,6 +38,31 @@ def run_ffprobe(path: str, timeout: int) -> dict:
         raise ProbeError("sortie ffprobe illisible") from exc
 
 
+def teletext_pages(path: str, timeout: int = 60) -> list[tuple[str, int]]:
+    """Pages de sous-titres (langue, numéro) annoncées par le premier flux Teletext d'un fichier local ; [] : non annoncées."""
+    try:
+        proc = subprocess.run(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_data", "-print_format", "json",
+                               "-show_entries", "stream=codec_name,extradata:stream_tags=language", "-select_streams", "s", f"file:{path}"],
+                              capture_output=True, timeout=timeout, check=False)
+        stream = next(s for s in json.loads(proc.stdout).get("streams") or [] if s.get("codec_name") == "dvb_teletext")
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, StopIteration):
+        return []
+    return parse_teletext_pages(str(stream.get("extradata") or ""), str((stream.get("tags") or {}).get("language") or ""))
+
+
+def parse_teletext_pages(dump: str, languages: str) -> list[tuple[str, int]]:
+    """Descripteur Teletext (EN 300 468, 6.2.43) : deux octets par page, type (5 bits) et magazine (3 bits), puis numéro. Types gardés : 2 et 5
+    (sous-titres, sous-titres pour sourds et malentendants) ; la page d'accueil et les programmes n'en sont pas."""
+    raw = "".join(m.group(1).replace(" ", "") for m in re.finditer(r"^[0-9a-f]{8}: ((?:[0-9a-f]{2,4} )+)", dump, re.M))
+    names, out = languages.split(","), []
+    for i in range(0, len(raw) - 3, 4):
+        head, page = int(raw[i:i + 2], 16), raw[i + 2:i + 4]
+        if head >> 3 in (2, 5) and page.isdigit():
+            lang = names[i // 4].strip() if i // 4 < len(names) else ""
+            out.append((lang, ((head & 7) or 8) * 100 + int(page)))
+    return out
+
+
 IMAGE_FORMATS = ("image2", "_pipe", "gif", "webp")
 
 

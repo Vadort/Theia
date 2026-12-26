@@ -334,7 +334,7 @@ l'original ou le proxy. Les longs médias sont traités par tranches.
 **EBU-STL et SCC.** Lus et écrits, accents compris (alphabet latin seulement). *Timecode de la première image* : à remplir quand le programme ne commence pas
 à zéro (ex. `10:00:00:00`). SCC : sous-titres CEA-608 à 29,97 images/s, affichage en bloc.
 
-**Sous-titres contenus dans la vidéo.** Teletext d'un MPEG-TS (indiquer la page s'il y a plusieurs langues : 888, 777…), CEA-608 d'une vidéo H.264, H.265 ou
+**Sous-titres contenus dans la vidéo.** Teletext d'un MPEG-TS (s'il y a plusieurs pages de sous-titres, indiquer la bonne : le message d'erreur les cite, ex. « fre 888, fre 889 »), CEA-608 d'une vidéo H.264, H.265 ou
 MPEG-2, ou piste texte. Les sous-titres DVB en image ne sont pas convertis : passer par l'OCR.
 
 #### Fichiers à côté de l'original

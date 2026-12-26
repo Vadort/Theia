@@ -15,7 +15,7 @@
 # - --media-mix D1,D2… : durées (s) données tour à tour aux médias qui ne sont pas longs ; remplace --media-seconds pour eux.
 # - --wf-masters (avec --workflows) : chaque format de « Fichier maître », « Assembler » et une EDL, un job à la fois.
 #   Un serveur SFTP jetable (conteneur sur ce manager, port 2222) reçoit les paquets livrés et sert de watch folder distant ;
-#   sa destination « LOADTEST SFTP » est retirée de Paramètres à la fin. --wf-teletext FICHIER.ts : extraction du Teletext.
+#   sa destination « LOADTEST SFTP » est retirée de Paramètres à la fin. --wf-teletext FICHIER.ts[,PAGE] : extraction du Teletext.
 #   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
 # - --folders N : N dossiers de test (LOADTEST et ses rubriques), médias répartis et décrits (métadonnées),
 #   recherches par métadonnées.

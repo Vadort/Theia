@@ -66,7 +66,7 @@ P.add_argument("--wf-drain", type=int, default=900, help="secondes laissées aux
 P.add_argument("--wf-masters", action="store_true", help="fichiers maîtres, Assembler, EDL et sous-titres broadcast, un job à la fois, à côté des autres")
 P.add_argument("--wf-cases", default="", help="--wf-masters : seulement les cas dont le nom correspond à cette expression, un seul tour")
 P.add_argument("--wf-sftp", default="", help="HÔTE:PORT d'un serveur SFTP de test (posé par swarm.sh) : livraison des paquets et watch folder distant")
-P.add_argument("--wf-teletext", default="", help="MPEG-TS avec sous-titres Teletext, pour leur extraction")
+P.add_argument("--wf-teletext", default="", help="FICHIER[,PAGE] : MPEG-TS avec sous-titres Teletext, pour leur extraction")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -983,13 +983,13 @@ def master_cases(clips: list) -> list:
     events = "".join(f"{n:03d}  AX       V     C        00:00:0{n}:00 00:00:0{n + 2}:00 01:00:0{2 * (n - 1)}:00 01:00:0{2 * n}:00\n* FROM CLIP NAME: {code}\n\n"
                      for n, code in enumerate(codes[:3], 1))
     if SFTP_TARGET:                                         # paquets livrés dans un dossier ; « entrees » est surveillé par un autre workflow
-        send = lambda sub: ("delivery.send", {"target_id": SFTP_TARGET, "source": "last", "subdir": sub, "conflict": "replace"})   # noqa: E731
+        send = lambda sub: ("delivery.send", {"target_id": SFTP_TARGET, "source": "last", "subdir": sub, "conflict": "overwrite"})   # noqa: E731
         out += [("livrer IMF", [("media.master", {"format": "imf"}), md5, send("imf")], first),
                 ("livrer DCP", [("media.master", {"format": "dcp"}), md5, send("dcp")], first),
                 ("livrer Avid", [("media.master", {"format": "avid_dnxhd120"}), md5, send("Avid MediaFiles/MXF/1")], first),
                 ("livrer vers le watch folder", [("media.master", {"format": "avci50"}), send("entrees")], clips[1][0])]
     if A.wf_teletext:
-        out.insert(0, ("Teletext vers STL", ("ts", A.wf_teletext), None))
+        out.insert(0, ("Teletext vers STL", ("ts", A.wf_teletext.partition(",")[0]), None))
     out.insert(0, ("LUT .ale sur un projet", ("ale", ""), None))
     return [("assembler EDL", ("edl", "TITLE: LOADTEST\nFCM: NON-DROP FRAME\n\n" + events), None), ("sous-titres STL, SCC, TTML", ("srt", SRT), None), *out, *known]
 
@@ -1126,7 +1126,7 @@ def master_load():
                         if c.json("GET", f"/assets/{up['id']}")[1].get("status") in ("indexed", "failed"):
                             break
                         time.sleep(3)
-                    aid, bricks = up["id"], [("media.subtitles", {"mode": "convert", "sub_source": "video", "format": f}) for f in ("srt", "stl")]
+                    aid, bricks = up["id"], [("media.subtitles", {"mode": "convert", "sub_source": "video", "page": A.wf_teletext.partition(",")[2], "format": f}) for f in ("srt", "stl")]
                 else:
                     aid, bricks = clips[0][0], [("media.subtitles", {"mode": "convert", "sub_source": "asset", "sub_asset": up["id"], "format": f}) for f in ("stl", "scc", "ttml")]
             chain = [_n("t", "manual", 0, 0), *(_n(f"b{i}", b, 200 * i, 0, **p) for i, (b, p) in enumerate(bricks, 1)), _n("e", "end", 200 * len(bricks) + 200, 0, outcome="success")]

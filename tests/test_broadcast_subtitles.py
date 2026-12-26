@@ -60,6 +60,15 @@ def test_unreadable_or_unsupported_files():
         sf.parse_start("25:00:00:00")
 
 
+def test_teletext_pages_are_read():
+    """Page d'accueil (type 1) écartée ; sous-titres (type 2) et sous-titres pour sourds (type 5) cités avec leur page."""
+    from mam.indexer.probe import parse_teletext_pages
+    assert parse_teletext_pages("\n00000000: 0900 1777 1778                           ...w.x\n", "ita,ita,eng") == [("ita", 777), ("eng", 778)]
+    assert parse_teletext_pages("\n00000000: 0900 1088 2889                           ......\n", "fre,fre,fre") == [("fre", 888), ("fre", 889)]
+    assert parse_teletext_pages("\n00000000: 0900 1088                                ....\n", "fre,fre") == [("fre", 888)]
+    assert parse_teletext_pages("", "fre,fre") == []
+
+
 def test_embedded_subtitles_choice():
     ttx = {"streams": [{"codec_type": "video", "codec_name": "h264"}, {"codec_type": "subtitle", "codec_name": "dvb_subtitle"},
                        {"codec_type": "subtitle", "codec_name": "dvb_teletext"}]}
