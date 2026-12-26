@@ -19,6 +19,9 @@
 #   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
 # - --features N : « tour des fonctions » toutes les N secondes (features.py) : droits, groupes, jetons, versions, archivage,
 #   validation, déclencheurs, script, OCR… chaque résultat est vérifié.
+# - --streams rtmp,rtmps,rendezvous : flux continus de plus, à côté des --ingests SRT (RTMP, RTMPS, SRT en rendez-vous) ; émis de ce
+#   poste sans encodage (clip préparé une fois sur le worker, puis en boucle).
+# - --media-dir DOSSIER : médias de test déjà générés (loadtest-001.mp4…), réutilisés tels quels et jamais supprimés.
 # - --folders N : N dossiers de test (LOADTEST et ses rubriques), médias répartis et décrits (métadonnées),
 #   recherches par métadonnées.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
@@ -38,7 +41,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --long-media) LONG=$2; shift ;; --media-mix) MIX=$2; shift ;; --upload-span) UPSPAN=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --features) FEATURES=$2; shift ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --features) FEATURES=$2; shift ;; --streams) STREAMS=$2; shift ;; --media-dir) MEDIA_DIR=$2; shift ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -124,6 +127,21 @@ if [ "$INGESTS" -gt 0 ]; then
   log "ports SRT de test : $PORTS (utilisés par des sources existantes : ${USED:-aucun})"
 fi
 
+if [ -n "${STREAMS:-}" ]; then
+  USED=$(psql_q "select listen_port from ingest_sources where listen_port is not null" | tr '\n' ' ')
+  STREAMS=$(python3 - "$STREAMS" "$USED $(echo "$PORTS" | tr ',' ' ')" <<'EOF'
+import sys
+used, out = {int(x) for x in sys.argv[2].split()}, []
+for kind in sys.argv[1].split(","):
+    port = next(p for p in (range(9000, 9004) if kind == "rendezvous" else range(1935, 1939)) if p not in used)
+    used.add(port)
+    out.append(f"{kind}:{port}")
+print(",".join(out))
+EOF
+  ) || die "pas assez de ports libres pour --streams (utilisés : $USED $PORTS)"
+  log "flux continus de plus : $STREAMS"
+fi
+
 # --- 2. Comptes et dossier de test ------------------------------------------------------------------------------
 ADMIN_PW=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))"); OP_PW=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
 PIDS=()
@@ -206,7 +224,18 @@ PIDS+=($!)
 
 # --- 4. Scénario ------------------------------------------------------------------------------------------------
 # Médias de test générés sur le worker (jamais d'encodage sur le manager), mêmes paramètres que loadtest.make_media.
-if [ -n "$WORKER" ] && [ "$MEDIA" -gt 0 ]; then
+if [ -n "${MEDIA_DIR:-}" ]; then
+  for i in $(seq -f %03g 1 "$MEDIA"); do ln "$MEDIA_DIR/loadtest-$i.mp4" "$WORK/media/" 2>/dev/null || cp "$MEDIA_DIR/loadtest-$i.mp4" "$WORK/media/" || die "média $MEDIA_DIR/loadtest-$i.mp4 absent"; done
+  log "$MEDIA médias de test repris de $MEDIA_DIR"
+fi
+if [ -n "${STREAMS:-}" ]; then
+  GENCLIP=(docker run --rm --network none --label mamload-gen=1 --entrypoint ffmpeg "$GEN_IMAGE" -nostdin -v error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=1000
+    -t 60 -c:v libx264 -preset veryfast -b:v 3M -maxrate 3M -bufsize 6M -g 50 -bf 0 -pix_fmt yuv420p -c:a aac -b:a 128k -ar 48000 -ac 2 -f mpegts -)
+  if [ -n "$WORKER" ]; then W "$(printf '%q ' "${GENCLIP[@]}")"; else "${GENCLIP[@]}"; fi > "$WORK/emetteur.ts"
+  cp scripts/loadtest/srt_rendezvous_send.py "$WORK/"
+  [ -s "$WORK/emetteur.ts" ] || die "clip des émetteurs non généré"
+fi
+if [ -n "$WORKER" ] && [ "$MEDIA" -gt 0 ] && [ -z "${MEDIA_DIR:-}" ]; then
   LOOPS=$(( (${MEDIA_SECONDS:-30} + 29) / 30 - 1 )); RATE=$([ "$LOOPS" -gt 0 ] && echo 3000k || echo 4000k)   # long : 30 s répétées sans réencodage
   log "génération des $MEDIA médias de test sur le worker $WORKER (2 à la fois)"
   W "rm -rf /var/tmp/mamload-gen-media && mkdir -m 777 /var/tmp/mamload-gen-media && seq 1 $MEDIA | xargs -P 2 -I{} sh -c '
@@ -228,6 +257,7 @@ SCEN+=(--long-media "${LONG:-0}" --upload-span "${UPSPAN:-0}")
 [ -n "${MIX:-}" ] && SCEN+=(--media-mix "$MIX")
 [ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur
 [ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}" ${WF_MASTERS:+--wf-masters})
+[ -n "${STREAMS:-}" ] && SCEN+=(--streams "$STREAMS" --stream-peer "$SELF_ADDR")
 [ "${FEATURES:-0}" -gt 0 ] && SCEN+=(--features "$FEATURES")
 SFTP_PW=""
 if [ -n "${WF_MASTERS:-}" ]; then
@@ -239,7 +269,7 @@ if [ -n "${WF_MASTERS:-}" ]; then
   [ -z "${WF_TELETEXT:-}" ] || SCEN+=(--wf-teletext "$WF_TELETEXT")
 fi
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
-LOADTEST_SFTP_PW="$SFTP_PW" LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
+LOADTEST_GEN_IMAGE="$GEN_IMAGE" LOADTEST_SFTP_PW="$SFTP_PW" LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
   python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$BASE_HOST" ${CACERT:+--cacert "$CACERT"} --srt-host "$INGEST_NODE" \
   --preset "$OUT/preset.json" --out "$OUT" "${SCEN[@]}" 2>&1 | tee -a "$OUT/run.log"
 T_END=$(date +%s)

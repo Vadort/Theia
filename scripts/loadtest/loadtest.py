@@ -72,6 +72,8 @@ P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
 P.add_argument("--down", type=int, default=60)
+P.add_argument("--streams", default="", help="flux continus de plus, préparés par swarm.sh : rtmp:PORT,rtmps:PORT,rendezvous:PORT")
+P.add_argument("--stream-peer", default="", help="adresse de ce poste, pour le SRT en rendez-vous")
 P.add_argument("--ingest-port", type=int, default=19000)
 P.add_argument("--ingest-ports", default="", help="ports SRT à utiliser (ex. 9002,9003) ; défaut : ingest-port, +1…")
 P.add_argument("--srt-host", default="127.0.0.1", help="adresse des sources SRT (le serveur testé)")
@@ -611,6 +613,17 @@ def start_ingests():
         sources.append({"id": s["id"], "port": port, "phrase": phrase})
         CREATED["sources"].append(s["id"])
         save_created()
+    for item in filter(None, A.streams.split(",")):
+        kind, port = item.split(":")
+        phrase, port = secrets.token_hex(12), int(port)
+        config = {"port": port, "passphrase": phrase, **({"latency_ms": 200, "key_length": 16, "mode": "rendezvous", "peer": A.stream_peer}
+                                                         if kind == "rendezvous" else {"tls": kind == "rtmps"})}
+        st, s = admin.json("POST", "/ingest/sources", {"name": f"LOADTEST {kind.upper()}", "protocol": "srt" if kind == "rendezvous" else "rtmp",
+                                                       "folder_id": FOLDER, "max_duration_seconds": 1800, "max_bytes": 1024 ** 3, "config": config})
+        assert st == 201, (kind, st, s)
+        sources.append({"id": s["id"], "port": port, "phrase": phrase, "kind": kind})
+        CREATED["sources"].append(s["id"])
+        save_created()
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         st, lst = admin.json("GET", "/ingest/sources")
@@ -618,24 +631,41 @@ def start_ingests():
         if all(states.get(s["id"]) == "listening" for s in sources):
             break
         time.sleep(2)
-    log(f"sources SRT de test : {[ (s['port'], states.get(s['id'])) for s in sources ]}")
+    log(f"sources de test : {[ (s.get('kind', 'srt'), s['port'], states.get(s['id'])) for s in sources ]}")
     for s in sources:                     # une source n'enregistre que REC armé (manuel ou planifié) : armé ici
         st, _ = admin.json("POST", f"/ingest/sources/{s['id']}/rec")
         assert st == 200, f"REC de la source de test (port {s['port']}) : {st}"
     duration = int(PLAN.duration if A.profile != "load" else A.ramp + A.steady)
     for s in sources:
         url = f"srt://{A.srt_host}:{s['port']}?mode=caller&passphrase={s['phrase']}&pbkeylen=16&latency=200000"
-        senders.append(Sender(url, duration, os.path.join(A.out, f"srt-sender-{s['port']}.log")))
+        kind = s.get("kind")
+        if kind in ("rtmp", "rtmps"):
+            url = f"{kind}://{A.srt_host}:{s['port']}/live/{s['phrase']}"
+        senders.append(Sender(url, duration, os.path.join(A.out, f"srt-sender-{s['port']}.log"), kind))
 
 
 class Sender:
-    """Émetteur SRT ; comme un encodeur de terrain, il se reconnecte seul si la liaison tombe avant la fin."""
+    """Émetteur (SRT, RTMP) ; comme un encodeur de terrain, il se reconnecte seul si la liaison tombe avant la fin."""
 
-    def __init__(self, url, duration, logfile):
+    def __init__(self, url, duration, logfile, kind=None):
+        self.kind = kind
         self.url, self.end, self.log, self.restarts, self.stopping = url, time.monotonic() + duration, open(logfile, "a"), 0, False
         self.start()
 
     def start(self):
+        if self.kind == "rendezvous":
+            p = urllib.parse.urlsplit(self.url)
+            self.p = subprocess.Popen(["docker", "run", "--rm", "-i", "--init", "--network", "host", "--memory", "768m", "--label", "mamload-gen=1", "-v", f"{WORK}:{WORK}:ro",
+                                       "--entrypoint", "python", os.environ["LOADTEST_GEN_IMAGE"], os.path.join(WORK, "srt_rendezvous_send.py"), os.path.join(WORK, "emetteur.ts"),
+                                       str(p.port), p.hostname, urllib.parse.parse_qs(p.query)["passphrase"][0], str(max(1, int(self.end - time.monotonic())))],
+                                      stdout=subprocess.DEVNULL, stderr=self.log)
+            return
+        if self.kind:                                        # --streams : clip déjà encodé, envoyé en boucle
+            self.p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-re", "-stream_loop", "-1", "-i", os.path.join(WORK, "emetteur.ts"),
+                                       "-t", str(max(1, int(self.end - time.monotonic()))), "-map", "0:v", "-map", "0:a", "-c", "copy",
+                                       "-bsf:a", "aac_adtstoasc", "-f", "flv", self.url],
+                                      stdout=subprocess.DEVNULL, stderr=self.log)
+            return
         self.p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
                                    "-f", "lavfi", "-i", "sine=frequency=1000", "-t", str(max(1, int(self.end - time.monotonic()))), "-c:v", "libx264",
                                    "-preset", "veryfast", "-b:v", "3M", "-maxrate", "3M", "-bufsize", "6M", "-g", "50", "-pix_fmt", "yuv420p",
@@ -645,7 +675,7 @@ class Sender:
         code = self.p.poll()
         if code is not None and not self.stopping and not halted() and time.monotonic() < self.end - 15 and self.restarts < 200:
             self.restarts += 1
-            log(f"émetteur SRT arrêté (code {code}) : reconnexion n° {self.restarts}")
+            log(f"émetteur {self.kind or 'srt'} arrêté (code {code}) : reconnexion n° {self.restarts}")
             self.start()
             return None
         return code
@@ -1288,7 +1318,7 @@ def features_load():
     from features import Tour
     shorts = [f for f in media_files if media_seconds(f) <= 30] or media_files
     tour = Tour({"client": Client, "admin_pw": ADMIN_PW, "op_pw": OP_PW, "folder": FOLDER, "created": CREATED, "save": save_created, "multipart": multipart,
-                 "work": WORK, "stop": lambda: halted() or stopped(), "log": log, "source": lambda: sources[0]["id"] if sources else None,
+                 "work": WORK, "stop": lambda: halted() or stopped(), "log": log, "source": lambda: sources[tour.turn % len(sources)]["id"] if sources else None,   # une autre source à chaque tour
                  "target": lambda: SFTP_TARGET, "clip": lambda n=0: shorts[n % len(shorts)]})
     tour.rows = feature_rows
     begin = time.monotonic()
@@ -1316,7 +1346,7 @@ if A.workflows:
         bg.append(threading.Thread(target=master_load))
 if A.features:
     bg.append(threading.Thread(target=features_load))
-if A.ingests:
+if A.ingests or A.streams:
     start_ingests()
     bg.append(threading.Thread(target=ingest_monitor))
 for t in bg:
