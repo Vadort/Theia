@@ -311,7 +311,7 @@ côté de l'original** : `film.mxf` → `film.srt`.
 | [**Conformité de livraison**](#conformité-de-livraison--profil-et-règles-personnalisées) | compare le fichier à un profil ou à vos règles (MediaConch) |
 | **Analyse** | propriétés techniques et sonie, en variables |
 | **Silences, noirs et figés** | défauts plus longs que la durée tolérée (2 s) |
-| **PSE (flashs)** | **indicatif** : ni Harding, ni ITU-R BT.1702 |
+| **PSE (flashs)** | **indicatif** : ni Harding, ni ITU-R BT.1702 ; image réduite par moyenne, puis image entière si le résultat est proche du seuil |
 | **Texte à l'image (OCR)** | lit synthés et titres (Tesseract, français et anglais) ; 10 à 25 min de processeur |
 | **Empreinte (fixité)** | MD5, SHA-1, SHA-256 ou xxHash64 ; calcule ou compare à une valeur |
 | **Rapport** | PDF ou HTML de tout le job, joint au média |

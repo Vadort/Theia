@@ -4317,6 +4317,7 @@ export const EN = {
 "filtres GPU OpenCL désactivés (FFMPEG_OPENCL=off) : CPU": "OpenCL GPU filters disabled (FFMPEG_OPENCL=off): CPU",
 "finit par": "ends with",
 "fixé par le profil du codec": "set by the codec profile",
+"flashs proches du seuil : analyse de l'image entière": "flashes close to the limit: analysing the full picture",
 "flux MXL introuvable dans le domaine : l'écrivain n'est pas démarré ou l'identifiant a changé": "MXL flow not found in the domain: the writer is not started or the identifier changed",
 "flux SRT tel que reçu (MPEG-TS, sans réencodage).": "SRT stream as received (MPEG-TS, without re-encoding).",
 "flux arrêté : aucun écrivain, rien à regarder": "stream stopped: no writer, nothing to watch",

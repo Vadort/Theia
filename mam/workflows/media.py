@@ -521,7 +521,7 @@ def _audio_args(opts: dict) -> list[str]:
         args += ["-ac", opts["channels"]]
     if opts["loudness"] != "none":
         target, peak = LOUDNESS_TARGETS[opts["loudness"]]
-        args += ["-af", f"loudnorm=I={target}:TP={peak}:LRA=11"]
+        args += ["-af", opts.get("gain_filter") or f"loudnorm=I={target}:TP={peak}:LRA=11"]
     return args
 
 
@@ -1473,10 +1473,13 @@ class MediaRunner:
             self._fetch(job_id, p["source_key"], src)
             duration = expected_duration(opts, p.get("duration"))
             source = self._probe_quiet(src) if opts["video_codec"] not in ("none", "copy") else None
+            heard = source or (self._probe_quiet(src) if opts["loudness"] != "none" else None)
             title, before, grouped = f"transcodage {CONTAINERS[opts['container']][0]}", p.get("before") or [], []
 
             def encode(path, info, o, chain=None, lo=5) -> tuple[bool, str]:
                 from mam.workflows.grouping import join_encodes
+                if path == src:
+                    o = self._steady_gain(job_id, o, path, heard, work)
                 nvenc = uses_nvenc(o, nvenc_ok)
                 mode = self._decode_mode(source if chain else info, o["gpu"])
 
@@ -1606,7 +1609,9 @@ class MediaRunner:
                 extra[f"{name}_file"] = path
         if o["op"] == "overlay" and o["logo"]:
             extra["logo"] = os.path.join(work, f"{prefix}logo.{p.get('logo_ext') or 'png'}")
+            source = getattr(_CURRENT, "source", None)
             self._fetch(job_id, p["logo_key"], extra["logo"], 5, 6)
+            _CURRENT.source = source                     # la source du travail reste la vidéo (mesures de sonie)
         return o, extra
 
     def _encode_op(self, job_id, o: dict, src: str | None, dst: str, work: str, info: dict, extra: dict, lo=7, hi=92,
@@ -1713,18 +1718,17 @@ class MediaRunner:
                 def encode(path, seen, enc, chain, lo):
                     nonlocal info
                     info = seen
+                    if path == src:
+                        enc = self._steady_gain(job_id, enc, path, source, work)
                     self._encode_op(job_id, {**o, "enc": enc}, path, dst, work, seen, extra, lo, 92, chain, source)
                 source = info
                 _, grouped = self._after(job_id, work, src, info, p["before"], o["enc"], encode)
             else:
+                if src and o.get("enc"):
+                    o = {**o, "enc": self._steady_gain(job_id, o["enc"], src, info, work)}
                 self._encode_op(job_id, o, src, dst, work, info, extra)
             if o["op"] == "pse":
-                try:
-                    with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
-                        text = f.read()
-                except FileNotFoundError:
-                    text = ""
-                return {"pse": ops.parse_pse(text, ops.probe_fps(info) or 25)}
+                return {"pse": self._pse_result(job_id, o, src, work, info)}
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             out_info = self._probe(dst) if ext != "png" else {"streams": [{}], "format": {}}
@@ -1877,6 +1881,52 @@ class MediaRunner:
         except FileNotFoundError:
             return {}
 
+    def _steady_gain(self, job_id, enc: dict, src: str, info: dict | None, work: str) -> dict:
+        """Sonie d'un encodage : quand un gain constant suffit (crêtes sous la limite, plage de sonie de 11 LU au plus), il
+        remplace `loudnorm`, qui fait varier le niveau au fil du son et coûte trois fois plus. Même règle que le mode linéaire
+        de `loudnorm`. Une seule piste, stéréo à 48 kHz et entière ; sinon, ou au moindre doute, `loudnorm` comme avant."""
+        from mam.transcoder.ffmpeg import FFmpegTimeout
+        from mam.workflows import delivery_ops as dops
+        tracks = [s for s in (info or {}).get("streams") or [] if s.get("codec_type") == "audio"]
+        if (enc.get("loudness", "none") == "none" or enc["audio_codec"] in ("none", "copy") or enc["channels"] not in ("keep", "2")
+                or enc.get("trim_start") or enc.get("trim_duration") or len(tracks) != 1
+                or str(tracks[0].get("channels")) != "2" or str(tracks[0].get("sample_rate")) != "48000"):
+            return enc
+        try:
+            r128 = self._known_r128(info, "main")
+            if r128 is None:
+                self._step(job_id, "mesure de la sonie (EBU R 128)", 5)
+                r128 = self._r128(job_id, src, work, info, "gain", 5, 7)
+                self._keep_r128(info, "main", r128)
+            plan = dops.loudness_plan(r128, *LOUDNESS_TARGETS[enc["loudness"]], 48000)
+        except (JobFailed, FFmpegTimeout):
+            raise
+        except Exception as exc:
+            log.info("sonie non mesurée : normalisation habituelle", extra={"job_id": str(job_id), "error": " ".join(str(exc).split())[:300]})
+            return enc
+        steady = (plan["method"] == "linear" and r128.get("true_peak") is not None and r128.get("lra") is not None
+                  and r128["lra"] <= 11 and abs(plan["gain"]) <= 20)
+        return {**enc, "gain_filter": plan["filter"]} if steady else enc
+
+    def _pse_result(self, job_id, o: dict, src: str, work: str, info: dict) -> dict:
+        """Résultat de la détection de flashs. Trop près du seuil pour une image réduite : analyse refaite sur l'image
+        entière, le verdict est donc toujours celui de l'image entière."""
+        from mam.workflows import media_ops as ops
+
+        def read() -> dict:
+            try:
+                with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
+                    return ops.parse_pse(f.read(), ops.probe_fps(info) or 25)
+            except FileNotFoundError:
+                return ops.parse_pse("", 25)
+        result = read()
+        if ops.pse_reduced(info) and abs(result["worst"] - 1) <= ops.PSE_MARGIN:
+            self._step(job_id, "flashs proches du seuil : analyse de l'image entière", 60)
+            args = ops.op_args(o, src, "", work, info, {"exact": True}, self.threads)
+            self._ff_attempts(job_id, self._decode_attempts(args, src, info), self._seconds(info), 60, 98)
+            result = read()
+        return result
+
     def _loudness(self, job_id, p: dict) -> dict:
         """Correction de sonie : mesure du mixage principal, gain (et limiteur si besoin), vérification du résultat."""
         from mam.workflows import delivery_ops as dops
@@ -2004,12 +2054,12 @@ class MediaRunner:
                 for i, (node, k, q) in enumerate([(None, kind, p)] + [(a["node"], a["kind"], a["params"]) for a in p["also"]]):
                     sub = os.path.join(work, f"analyse{i}")
                     os.makedirs(sub)
-                    made = self._analysis(k, q, src, sub, info)
+                    made = self._analysis(job_id, k, q, src, sub, info)
                     if made and join_analyses([*parts, made[0]]):
                         parts.append(made[0])
                         finish[node] = made[1]
                         gamut = k == "qc" and clean_qc(q["options"]).get("gamut")
-                        on_gpu.append(self._analysis(k, q, src, sub, info, "opencl")[0] if gamut else made[0])
+                        on_gpu.append(self._analysis(job_id, k, q, src, sub, info, "opencl")[0] if gamut else made[0])
                     elif node is None:
                         return None
                 if len(parts) < 2:
@@ -2026,7 +2076,7 @@ class MediaRunner:
                         extra={"event": "workflow_media_ungrouped", "job_id": str(job_id), "error": " ".join(str(exc).split())[:400]})
             return None
 
-    def _analysis(self, kind: str, p: dict, src: str, work: str, info: dict, engine: str = "cpu"):
+    def _analysis(self, job_id, kind: str, p: dict, src: str, work: str, info: dict, engine: str = "cpu"):
         """(arguments FFmpeg, lecture du résultat) d'une analyse : les mêmes que la brique seule ; None : rien à décoder."""
         from mam.pad import parse_r128
         from mam.workflows import delivery_ops as dops
@@ -2040,8 +2090,9 @@ class MediaRunner:
             except FileNotFoundError:
                 return ""
         if kind == "op" and p.get("op") == "pse":
-            return (ops.op_args(ops.clean_op("pse", p["options"]), src, "", work, info, {}, self.threads),
-                    lambda: {"pse": ops.parse_pse(text("pse.txt"), ops.probe_fps(info) or 25)})
+            o = ops.clean_op("pse", p["options"])
+            return (ops.op_args(o, src, "", work, info, {}, self.threads),
+                    lambda: {"pse": self._pse_result(job_id, o, src, work, info)})
         if kind == "qc":
             opts = clean_qc(p["options"])
             args = qc_args(src, work, opts, True, audio, self.threads, engine, self._size(info)) if qc_needs_decode(opts) else None

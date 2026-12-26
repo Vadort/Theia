@@ -93,7 +93,55 @@ def test_op_options_and_ffmpeg_args(tmp_path):
     assert "photosensitivity=frames=30:threshold=0.7:bypass=1" in a[a.index("-vf") + 1]
     for pix, first in (("yuv420p", "format=yuv420p,photosensitivity"), ("yuv422p10le", "photosensitivity")):
         a = media_ops.op_args(pse, "/w/s", "-", "/w", {"streams": [{"codec_type": "video", "pix_fmt": pix}]}, {})
-        assert a[a.index("-vf") + 1].startswith(first)                     # 4:2:2 et 10 bits : jamais réduits
+        assert a[a.index("-vf") + 1].startswith(first)                     # 4:2:2 et 10 bits : jamais convertis en 4:2:0
+    # Grande image : réduite par moyenne, aux dimensions de la grille du filtre ; image entière à la demande.
+    hd = {"streams": [{"codec_type": "video", "pix_fmt": "yuv420p", "width": 1920, "height": 1080}]}
+    a = media_ops.op_args(pse, "/w/s", "-", "/w", hd, {})
+    assert a[a.index("-vf") + 1].startswith("scale=480:272:flags=area,format=yuv420p,photosensitivity")
+    a = media_ops.op_args(pse, "/w/s", "-", "/w", hd, {"exact": True})
+    assert "scale" not in a[a.index("-vf") + 1]
+
+
+@pytest.mark.parametrize("worst,passes", [("3.2", 1), ("0.3", 1), ("1.04", 2), ("0.9", 2)])
+def test_flashes_close_to_the_limit_are_judged_on_the_whole_picture(tmp_path, worst, passes):
+    seen = []
+
+    def ffmpeg(args, timeout, **kw):
+        seen.append(args[args.index("-vf") + 1])
+        (tmp_path / "pse.txt").write_text(f"frame:0 pts:0 pts_time:1.0\nlavfi.photosensitivity.badness={worst if len(seen) == 1 else '0.99'}\n")
+    r = media.MediaRunner(None, None, str(tmp_path), ffmpeg=ffmpeg, probe=lambda p, t: {}, require_mount=False)
+    r._step = lambda *a, **k: None
+    r._ff_attempts = lambda job, attempts, *a: ffmpeg(attempts[-1][1], 1)
+    info = {"streams": [{"codec_type": "video", "pix_fmt": "yuv420p", "width": 1920, "height": 1080}], "format": {"duration": "12"}}
+    o = media_ops.clean_op("pse", {})
+    ffmpeg(media_ops.op_args(o, "/w/s", "-", str(tmp_path), info, {}), 1)
+    result = r._pse_result("j", o, "/w/s", str(tmp_path), info)
+    assert len(seen) == passes and result["worst"] == (float(worst) if passes == 1 else 0.99)
+    assert passes == 1 or "scale" not in seen[1]
+
+
+def _sound(**kw):
+    return {"streams": [{"codec_type": "video"}, {"codec_type": "audio", "channels": 2, "sample_rate": "48000", **kw}], "format": {}}
+
+
+@pytest.mark.parametrize("r128,info,enc,gain", [
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(), {}, "volume=4.00dB"),
+    ({"integrated": -20.0, "true_peak": -3.0, "lra": 5.0}, _sound(), {}, None),                       # crêtes trop hautes après le gain
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 14.0}, _sound(), {}, None),                      # son très dynamique
+    ({"integrated": -45.0, "true_peak": -40.0, "lra": 2.0}, _sound(), {}, None),                      # presque muet
+    ({"integrated": None, "true_peak": None, "lra": None}, _sound(), {}, None),
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(channels=6), {}, None),
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(sample_rate="44100"), {}, None),
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(), {"channels": "1"}, None),
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(), {"trim_start": 3}, None),
+    ({"integrated": -20.0, "true_peak": -8.0, "lra": 5.0}, _sound(), {"loudness": "none"}, None)])
+def test_a_constant_gain_replaces_loudnorm_only_when_it_is_enough(tmp_path, r128, info, enc, gain):
+    r = media.MediaRunner(None, None, str(tmp_path), ffmpeg=None, probe=lambda p, t: {}, require_mount=False)
+    r._step, r._r128 = (lambda *a, **k: None), (lambda *a, **k: r128)
+    o = r._steady_gain("j", media.clean_transcode({"loudness": "web", **enc}), "/w/s", info, str(tmp_path))
+    args = media.transcode_args("/w/s", "/w/d", o)
+    assert o.get("gain_filter") == gain
+    assert (args[args.index("-af") + 1] if "-af" in args else None) == (gain or (None if enc.get("loudness") == "none" else "loudnorm=I=-16:TP=-1:LRA=11"))
 
 
 def test_pse_report_is_indicative():

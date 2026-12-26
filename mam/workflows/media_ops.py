@@ -429,6 +429,8 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
         # au lieu de 8,3 s par minute de 720p. Passage par yuv420p, sans perte : mêmes valeurs que le décodage CPU.
         v = next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"), {})
         fmt = "format=yuv420p," if v.get("pix_fmt") == "yuv420p" else ""
+        if pse_reduced(info) and not extra.get("exact"):
+            fmt = PSE_SCALE + fmt
         return ["-i", src, "-map", "0:v:0", "-vf",
                 f"{fmt}photosensitivity=frames={o['window']}:threshold={thr:g}:bypass=1,"
                 f"metadata=mode=print:key=lavfi.photosensitivity.badness:file={work}/pse.txt", *th, "-f", "null", "-"]
@@ -635,6 +637,17 @@ def analyze_args(src: str, work: str, threads: int = 2) -> list[str]:
 
 
 # --- PSE -------------------------------------------------------------------------------------------------------------
+
+# Le filtre ne garde que la couleur moyenne de chaque case d'une grille de 8 × 8 : une image réduite par moyenne donne les mêmes
+# valeurs (écart mesuré : 0,07 au plus), quatre fois plus vite en 1080p. Dimensions multiples de 8 : mêmes cases.
+PSE_SCALE = "scale=480:272:flags=area,"
+PSE_MARGIN = 0.15                                    # si près du seuil (1), l'image entière tranche
+
+
+def pse_reduced(info: dict) -> bool:
+    v = next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"), {})
+    return min(int(v.get("width") or 0), int(v.get("height") or 0)) >= 544
+
 
 PSE_DISCLAIMER = ("Analyse INDICATIVE (filtre libre FFmpeg « photosensitivity ») : ni certifiée Harding, ni conforme "
                   "ITU-R BT.1702 au sens d'un certificat de diffusion. « Probablement conforme » ne vaut pas validation ; "

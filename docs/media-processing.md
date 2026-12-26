@@ -187,6 +187,10 @@ La mesure est liée à la version exacte du fichier et gardée en mémoire sur l
 redémarrage et pour un subclip. Un autre format de son est mesuré par la première brique qui en a besoin. Le résultat d'une
 **Correction de sonie** est toujours mesuré à neuf.
 
+Un **profil d'encodage avec normalisation** (web −16 LUFS, EBU R 128…) s'en sert aussi. Si un gain constant suffit, il est appliqué tel quel :
+le son garde toute sa dynamique et le calcul est plus court. Sinon (crêtes trop hautes après le gain, plage de sonie au-dessus de 11 LU,
+plusieurs pistes, autre format que stéréo 48 kHz), la normalisation variable de FFmpeg (`loudnorm`) est utilisée.
+
 ## Format pivot
 
 Version normalisée de chaque vidéo, produite **à côté de l'original**. Le profil se choisit dans **Paramètres** ; aucun n'est actif par défaut.
