@@ -41,6 +41,7 @@ def test_late_peer_then_stream_received_unchanged():
         time.sleep(1.5)                                        # l'autre côté arrive après Theia
         sock, why = _peer(port)
         assert why is None
+        time.sleep(0.3)                                        # un côté se croit relié avant l'autre : libsrt peut perdre le tout premier paquet
         packets = [i.to_bytes(4, "big") * 329 for i in range(400)]             # 1 316 octets : taille d'un envoi SRT
         got = []
         reader = threading.Thread(target=lambda: got.append(p.stdout.read()))
@@ -52,6 +53,8 @@ def test_late_peer_then_stream_received_unchanged():
         LIB.srt_close(sock)
         assert p.wait(15) == 0                                 # fin du flux : le récepteur se termine, la source se remet en attente
         reader.join(5)
+        ids = [int.from_bytes(got[0][k:k + 4], "big") for k in range(0, len(got[0]), 1316)]
+        assert ids == list(range(400))                         # lisible en cas d'échec : quels paquets manquent
         assert got[0] == b"".join(packets)
     finally:
         p.kill()
