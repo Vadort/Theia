@@ -2886,7 +2886,8 @@ class MediaRunner:
             options = {}
             if network in ("hosts", "free"):
                 from mam.script_proxy import job_credentials
-                options = {"network": "egress", "proxy_auth": job_credentials(str(job_id), network)}
+                # Signé pour le dossier de travail : c'est l'identifiant que le lanceur connaît et compare.
+                options = {"network": "egress", "proxy_auth": job_credentials(os.path.basename(work), network)}
             self._step(job_id, "exécution du script" + (" (réseau par le proxy journalisé)" if options else
                                                          " (conteneur sans réseau)"), 25)
             timed_out = False
@@ -2914,7 +2915,7 @@ class MediaRunner:
         result["log"] = logtxt[-4000:]
         if p.get("network") in ("hosts", "free"):
             from mam.script_proxy import job_calls
-            result["calls"] = job_calls(str(job_id))
+            result["calls"] = job_calls(os.path.basename(work))
         if not isinstance(result.get("result"), dict):
             result["result"] = {}
         try:

@@ -594,3 +594,30 @@ def test_last_file_skips_subtitles_for_media_bricks():
     assert source_file(ctx([srt, mp4]), "last") == srt
     with pytest.raises(BrickError, match="aucun fichier média"):
         source_file(ctx([srt]), "last", media_only=True)
+
+
+@pytest.mark.parametrize("network", ["hosts", "free"])
+def test_script_network_access_is_signed_for_the_launcher(tmp_path, monkeypatch, network):
+    """De la brique au lanceur, sans simuler la demande : l'identifiant du proxy porte celui du dossier de travail, le seul que le
+    lanceur connaisse (signé avec celui du travail média, tout script avec réseau était refusé) ; le journal se lit avec le même."""
+    from types import SimpleNamespace
+    from mam import script_proxy as sp
+    from mam.launcher.main import JobIn, Launcher
+    from mam.transcoder.remote import LauncherRunner
+    remote = LauncherRunner("http://lanceur.test", "jeton", str(tmp_path))
+    seen, asked = [], []
+
+    def post(job_id, payload, *_a):
+        job = JobIn(**payload)
+        Launcher.validate(SimpleNamespace(s=SimpleNamespace(work_root=str(tmp_path), egress_network="egress")), job)
+        seen.append(job)
+        with open(tmp_path / job_id / "result.json", "w") as f:
+            json.dump({"ok": True, "result": {}}, f)
+    monkeypatch.setattr(remote, "_post", post)
+    monkeypatch.setattr(sp, "job_calls", lambda job: asked.append(job) or [])
+    r = media.MediaRunner(None, None, str(tmp_path), workspace=remote.workspace, script_runner=remote.run_script, require_mount=False)
+    monkeypatch.setattr(r, "_step", lambda *_a, **_k: None)
+    monkeypatch.setattr(r, "_launch", lambda _job, call: call())
+    assert r._script(uuid.uuid4(), {"code": "x = 1", "timeout": 10, "network": network})["ok"]
+    header = "Basic " + base64.b64encode(seen[0].proxy_auth.encode()).decode()
+    assert sp.check_credentials(header) == (str(seen[0].job_id), network) and asked == [str(seen[0].job_id)]
