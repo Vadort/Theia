@@ -101,6 +101,9 @@ Elles sont rangées ici par famille ; dans la palette, les plus pointues sont r�
 **Quel fichier ?** Beaucoup de briques demandent un fichier : **l'original**, **le proxy** ou **le dernier fichier produit** par le workflow. Si le
 proxy n'est pas encore prêt, l'étape **attend**, 12 h au plus ; s'il a échoué, elle échoue avec la raison.
 
+**Le dernier fichier produit** est l'original tant qu'aucune brique du workflow n'a de fichier à donner. Si un traitement était prévu avant mais a été
+sauté ou a échoué, la brique échoue : un fichier non traité n'est jamais livré sans le dire.
+
 Une brique reliée après un traitement prend d'elle-même **le dernier fichier produit**. Si elle est réglée sur l'original, l'éditeur affiche
 « Repart de l'original » : le résultat des briques d'avant n'est alors pas utilisé.
 

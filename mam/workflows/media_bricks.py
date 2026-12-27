@@ -238,6 +238,18 @@ def _await_proxy(ctx: StepContext, asset) -> None:
     raise Postpone(ctx.now + timedelta(seconds=PROXY_WAIT_SECONDS), out, status="running")
 
 
+# Briques qui rendent un fichier audio ou vidéo aux suivantes.
+FILE_BRICKS = {"media.transcode", "media.convert", "media.upscale", "media.downscale", "media.overlay", "media.slate", "media.loudness",
+               "media.rewrap", "media.audiomap", "media.timecode", "media.subtitles", "media.master", "media.assemble", "asset.restore_part"}
+
+
+def _nothing_to_produce(ctx: StepContext) -> bool:
+    """Aucune brique ne pouvait donner de fichier à celle-ci : « le dernier fichier produit » est alors l'original. Un traitement placé
+    avant, ou sur une branche parallèle, mais sauté ou en échec : faux, son absence ne doit pas passer inaperçue."""
+    after = grouping.downstream(ctx.graph, ctx.node_id) | {ctx.node_id}
+    return not any(n.get("brick") in FILE_BRICKS and n.get("id") not in after for n in (ctx.graph or {}).get("nodes") or [])
+
+
 def source_file(ctx: StepContext, source: str, media_only: bool = False, packages: bool = False) -> dict:
     """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}. `media_only` : « le dernier
     fichier produit » ignore les fichiers qui ne sont pas des médias (une transcription terminée juste avant, sur une
@@ -271,6 +283,8 @@ def source_file(ctx: StepContext, source: str, media_only: bool = False, package
     if package:
         raise BrickError("le fichier produit avant cette brique est un paquet de plusieurs fichiers (IMF, DCP ou Avid) : seules « Déposer », "
                          "« Livrer » et « Empreinte » le prennent ; pour les autres, choisissez l'original")
+    if media_only and ctx.node_id and _nothing_to_produce(ctx):
+        return source_file(ctx, "original")
     if media_only:
         raise BrickError("aucun fichier média produit avant cette brique : placez un traitement avant, ou choisissez l'original")
     raise BrickError("aucun fichier produit avant cette brique : placez un « Transcoder » avant, ou choisissez l'original")

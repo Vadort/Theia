@@ -177,6 +177,41 @@ def test_qc_evaluation_and_segments(tmp_path):
 
 # --- Transcoder → Créer un asset → Déposer --------------------------------------------------------------------------
 
+def _launch_media(media_world, nodes, links):
+    client, Session, h, ids, storage, base, runner, _, _ = media_world
+    r = client.post("/workflows", headers=h["alice"], json=graph_body(ids, nodes, links))
+    assert r.status_code == 201, r.text
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        key = s.get(Asset, a).storage_key
+        base.objects[key] = (b"ORIGINAL", "video/mp4")
+    index(Session, a)
+    work(Session, runner())
+    run = one_run(Session)
+    with Session() as s:
+        jobs = s.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.run_id == run.id).order_by(WorkflowMediaJob.created_at)).all()
+        return run, key, [j.params["source_key"] for j in jobs if j.kind == "transcode"]
+
+
+def test_last_file_is_the_original_when_nothing_could_produce_one(media_world):
+    """Constaté en production : « Transcoder » en tête, réglé sur « le dernier fichier produit », échouait."""
+    run, original, sources = _launch_media(media_world, [
+        node("m", "metadata.set", fields={"programme": "Journal"}), node("a", "media.transcode", container="mov", video_codec="prores", source="last"),
+        node("w", "var.set", name="n", value="1"), node("b", "media.transcode", container="mp4", source="last")],
+        [link("t", "m"), link("m", "a"), link("a", "w"), link("w", "b")])
+    assert run.status == "succeeded", run.error
+    assert sources[0] == original and sources[1].startswith(f"workflow/{run.id}/")      # la 2e prend bien le travail de la 1re
+
+
+def test_last_file_still_fails_when_a_planned_treatment_was_skipped(media_world):
+    """Traitement prévu avant mais sauté : l'original n'est pas pris à sa place sans le dire."""
+    run, _, sources = _launch_media(media_world, [
+        node("c", "flow.condition", conditions="{asset.title} = autre"), node("a", "media.transcode", container="mov", video_codec="prores"),
+        node("b", "media.transcode", container="mp4", source="last")],
+        [link("t", "c"), link("c", "a", "yes"), link("a", "b"), link("c", "b", "no")])
+    assert run.status == "failed" and "aucun fichier média produit" in run.error and sources == []
+
+
 def test_transcode_create_asset_switch_and_deposit(media_world):
     client, Session, h, ids, storage, base, runner, queued, tmp = media_world
     sid = add_storage(Session, ids, tmp)

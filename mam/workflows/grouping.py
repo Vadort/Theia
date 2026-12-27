@@ -41,6 +41,11 @@ def _closure(graph: dict, node_id: str, a: str, b: str) -> set[str]:
     return seen
 
 
+def downstream(graph: dict, node_id: str) -> set[str]:
+    """Briques placées après celle-ci."""
+    return _closure(graph, node_id, "from", "to")
+
+
 def _node(graph: dict, node_id: str) -> dict | None:
     return next((n for n in (graph or {}).get("nodes") or [] if n.get("id") == node_id), None)
 
