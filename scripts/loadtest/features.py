@@ -474,6 +474,55 @@ class Tour:
         self.check(st == 200 and hashlib.sha256(raw).hexdigest() == want, f"original restauré différent ({st})")
         return f"archivé en {sent:.0f} s, restauré en {time.monotonic() - t - sent:.0f} s, identique"
 
+    def archive_batch(self, count=20):
+        """COUNT médias archivés en même temps par un workflow, puis restaurés par un autre ; chaque original relu et comparé."""
+        target = self.e["target"]()
+        if not target:
+            raise Skipped("pas de destination SFTP de test (--wf-masters)")
+        show = self.e.get("show") or 0
+        want, ids = {}, []
+        for n in range(count):
+            path = self.e["clip"](n)
+            a = self.upload(f"LOADTEST lot {n + 1:02d}", path)
+            ids.append(a["id"])
+            with open(path, "rb") as f:
+                want[a["id"]] = hashlib.sha256(f.read()).digest()
+        for i in ids:
+            self.ready(i, proxy=True)
+        state = lambda i: self.call("GET", f"/assets/{i}/archive").get("action")       # noqa: E731
+        chain = lambda name, brick, params: self.workflow(name, [("t", "manual", {}), ("b", brick, params), ("e", "end", {"outcome": "success"})],   # noqa: E731
+                                                          [("t", "out", "b"), ("b", "out", "e")])
+
+        def batch(name, brick, params, after):
+            w = chain(name, brick, params)
+            made.append(w["id"])
+            self.e["log"](f"À VOIR : workflow « LOADTEST {name} » lancé sur {count} médias")
+            t = time.monotonic()
+            runs = [self.call("POST", f"/workflows/{w['id']}/runs", {"asset_id": i}, 201)["id"] for i in ids]
+            for r in runs:
+                self.finished(r)
+            took = time.monotonic() - t
+            bad = [i for i in ids if state(i) != after]
+            self.check(not bad, f"{name} : {len(bad)} média(s) sur {count} dans le mauvais état")
+            self.e["log"](f"À VOIR : {name} terminé, {count} sur {count} en {took:.0f} s")
+            limit = time.monotonic() + show
+            while time.monotonic() < limit and not self.e["stop"]():
+                time.sleep(2)
+            return took
+        made: list = []
+        try:
+            sent = batch(f"ARCHIVER {count}", "asset.archive", {"mode": "remote", "target_id": target, "subdir": "{date}"}, "restore")
+            refused = sum(self.c.request("GET", f"/assets/{i}/original")[0] in (404, 409, 410) for i in ids)
+            self.check(refused == count, f"original encore servi pour {count - refused} média(s) archivé(s)")
+            back = batch(f"RESTAURER {count}", "asset.restore", {"keep_archive": False}, "archive")
+            for i in ids:
+                st, raw = self.c.request("GET", f"/assets/{i}/original", timeout=120)
+                self.check(st == 200 and hashlib.sha256(raw).digest() == want[i], f"original restauré différent ({st})")
+        finally:
+            for w in made:
+                self.drop_workflow(w)
+        return f"{count} archivés en {sent:.0f} s, {count} restaurés en {back:.0f} s par un autre workflow, tous identiques"
+
     # --- Boucle ---------------------------------------------------------------------------------------------------
     CHECKS = (("pages et réglages (lecture)", "pages"), ("comptes, groupes, droits, double authentification", "rights"), ("jetons d'API", "tokens"),
               ("recherche avancée et enregistrée", "advanced_search"), ("dépôt en morceaux", "chunked"), ("versions", "versions"),
@@ -482,7 +531,8 @@ class Tour:
               ("échelle, pistes audio, OCR, rapport", "picture_sound"), ("pièces jointes et marqueurs", "attachments"),
               ("copie, copie virtuelle, renommage", "copies"), ("fiche annexe", "sidecar"), ("validation et attente", "approval"),
               ("déclencheurs", "triggers"), ("archivage et restauration", "archive"),
-              ("archivage par un workflow", "archive_workflow"))
+              ("archivage par un workflow", "archive_workflow"),
+              ("lot de 20 archivés puis restaurés", "archive_batch"))
 
     def once(self, only=None):
         self.turn += 1

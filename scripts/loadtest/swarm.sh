@@ -19,7 +19,7 @@
 #   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
 # - --features N : « tour des fonctions » toutes les N secondes (features.py) : droits, groupes, jetons, versions, archivage,
 #   validation, déclencheurs, script, OCR… chaque résultat est vérifié.
-#   --feature-cases EXPRESSION : seulement ces contrôles, un tour (ex. "archivage"). --feature-show N : archivage par un workflow, N secondes pour regarder.
+#   --feature-cases EXPRESSION : seulement ces contrôles, un tour (ex. "archivage"). --feature-show N : archivages par workflow, N secondes pour regarder.
 # - --streams rtmp,rtmps,rendezvous : flux continus de plus, à côté des --ingests SRT (RTMP, RTMPS, SRT en rendez-vous) ; émis de ce
 #   poste sans encodage (clip préparé une fois sur le worker, puis en boucle).
 # - --media-dir DOSSIER : médias de test déjà générés (loadtest-001.mp4…), réutilisés tels quels et jamais supprimés.
