@@ -164,8 +164,9 @@ ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sin
 
 ### Proxy en cours de création (*growing proxy*)
 
-**Regarder en direct** ouvre une petite fenêtre qui reste visible quand la page défile ; elle s'agrandit d'un clic et se ferme avec
-**Échap**. Elle lit un proxy H.264 produit au fil de la réception, avec **6 à 10 s de retard**. À la fin, ce proxy
+La liste **En direct** montre chaque flux en cours. **Regarder** ouvre une petite fenêtre en bas à droite, qui reste visible quand
+la page défile ; elle s'agrandit d'un clic et se ferme avec **Échap**. L'image de chaque flux, rafraîchie toutes les 20 s environ, est
+tirée du proxy en direct par le navigateur : le serveur n'encode rien de plus. Elle lit un proxy H.264 produit au fil de la réception, avec **6 à 10 s de retard**. À la fin, ce proxy
 **devient le proxy définitif sans second encodage**.
 
 ```

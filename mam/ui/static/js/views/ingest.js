@@ -8,9 +8,10 @@
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openContextMenu, pageHeader, replace, stateBox } from '../dom.js';
 import { copyText } from '../copy.js';
 import { mediaUrl } from '../api.js';
-import { formatBytes, formatDate, formatDuration } from '../format.js';
+import { formatBytes, formatDate, formatDuration, formatClock } from '../format.js';
 import { icon } from '../icons.js';
 import { livePanel, liveStatusText, shortLiveText } from '../livepanel.js';
+import { liveThumbs } from '../livethumb.js';
 import { miniPlayer } from '../miniplayer.js';
 import { mediaToken } from '../store.js';
 import { assetPlayer, openIcon, playIcon } from '../assetplayer.js';
@@ -79,6 +80,19 @@ export function recordingPlayback(r) {
 export function bitrate(rec) {
   if (!rec.duration_seconds || !rec.bytes_received) return '—';
   return `${((rec.bytes_received * 8) / rec.duration_seconds / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Mbit/s`;
+}
+
+/** Débit récent (bit/s) entre deux relevés d'un flux, ajouté à l'historique `points` (20 valeurs au plus). Fonction pure, testée. */
+export function addRate(points, prev, cur) {
+  const dt = cur.t - prev.t, db = cur.bytes - prev.bytes;
+  return dt > 0 && db >= 0 ? [...points, (db * 8) / dt].slice(-20) : points;
+}
+
+/** Tracé d'une courbe de débit dans une boîte `w` × `hgt`, base à zéro ; vide avec moins de deux points. */
+export function sparkPoints(points, w, hgt) {
+  if (points.length < 2) return '';
+  const max = Math.max(...points) || 1;
+  return points.map((v, i) => `${((i * w) / (points.length - 1)).toFixed(1)},${(hgt - 1 - (v / max) * (hgt - 2)).toFixed(1)}`).join(' ');
 }
 
 /** Part (0–1) d'une limite déjà consommée, bornée. */
@@ -158,6 +172,8 @@ export function ingestTargets(storages, currentId = null) {
 
 /** Protocoles de la page Ingest (MXL a sa propre page). */
 const PAGE_PROTOCOLS = 'srt,rtmp';
+/** États du tableau « Enregistrements » : les flux en cours ont leur propre liste, « En direct ». */
+const ENDED = ['finalizing', 'completed', 'failed'];
 /** Réglages envoyés à l'API pour une source existante : la latence et le chiffrement n'existent qu'en SRT. */
 const savedConfig = (s) => (s.protocol === 'rtmp' ? { port: s.listen_port, tls: !!s.config.tls }
   : { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length, ...(s.config.mode === 'rendezvous' ? { mode: 'rendezvous', peer: s.config.peer } : {}) });
@@ -167,11 +183,13 @@ const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_secon
 export async function render({ api, state, params, main, signal, navigate }) {
   const admin = hasCap(state.me, 'ingest.manage');   // configuration des sources (l'API refait le contrôle)
   const page = Math.max(1, Number(params.page) || 1);
-  const statusFilter = params.status || '';
+  const statusFilter = params.status === 'receiving' ? '' : params.status || '';   // flux en cours : section « En direct »
   const msg = h('div', { 'aria-live': 'polite' });
   const formHost = h('div');
   const live = h('div');
   const viewer = h('div', { class: 'ingest-viewer' });
+  const thumbs = liveThumbs({ api, signal });
+  const rates = new Map();      // flux en cours : { last, points } (débit entre deux actualisations)
   let watching = null;          // { id, panel } : lecteur ouvert (conservé entre deux actualisations)
   let timer = null;
   let focusKey = null;
@@ -651,7 +669,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('dl', { class: 'meta compact' },
         h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
         s.protocol === 'rtmp' ? null : [h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`)],
-        h('dt', {}, 'Chiffrement'), h('dd', {}, s.protocol === 'rtmp' ? (s.config.tls ? 'RTMPS (TLS)' : 'Aucun') : `AES-${s.config.key_length * 8}`),
+        h('dt', {}, 'Chiffrement'), h('dd', {}, encryption(s)),
         h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${s.max_bytes ? formatBytes(s.max_bytes) : 'sans limite de taille'} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },
@@ -699,9 +717,59 @@ export async function render({ api, state, params, main, signal, navigate }) {
   };
 
   // Lecteur du proxy en direct : hors de la zone actualisée, la vidéo n'est pas interrompue par le rafraîchissement.
-  const watchButton = (r) => h('button', { type: 'button', class: 'btn btn-small', 'data-key': `watch-${r.id}`,
+  const watchButton = (r) => h('button', { type: 'button', class: 'btn btn-small btn-watch', 'data-key': `watch-${r.id}`,
     'aria-pressed': watching?.id === r.id ? 'true' : 'false', onclick: () => openViewer(r) },
-  r.live_status === 'live' ? 'Regarder en direct' : 'Revoir le direct');
+  icon('play', { size: 13 }), r.live_status === 'live' ? 'Regarder en direct' : 'Revoir le direct');
+
+  // Flux en cours : une ligne par flux, « Regarder » ouvre le lecteur flottant.
+  const rateCell = (r) => {
+    const cur = { t: Date.now() / 1000, bytes: r.bytes_received }, known = rates.get(r.id);
+    const points = known ? addRate(known.points, known.last, cur) : [];
+    rates.set(r.id, { last: cur, points });
+    const d = sparkPoints(points, 90, 22);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    line.setAttribute('viewBox', '0 0 90 22');
+    line.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    path.setAttribute('points', d);
+    line.append(path);
+    return h('div', { class: 'lf-rate' }, h('span', { class: 'lf-key' }, bitrate(r)), line);
+  };
+  const liveRow = (r) => {
+    const src = lastSources.find((x) => x.id === r.source_id);
+    const pb = recordingPlayback(r);
+    const on = watching?.id === r.id;
+    const kind = src?.protocol === 'rtmp' ? (src.config?.tls ? 'RTMPS' : 'RTMP') : src?.config?.mode === 'rendezvous' ? 'SRT rendez-vous' : r.protocol.toUpperCase();
+    return h('li', { class: 'lf-row', 'data-live-row': r.id }, h('div', { class: 'lf-img' }, thumbs.node(r)),
+      h('div', { class: 'lf-name' }, h('strong', {}, r.source_name), h('span', { class: 'help' }, kind)),
+      h('div', {}, h('span', { class: 'lf-key' }, 'Durée'), h('span', { class: 'lf-time' }, formatClock(r.duration_seconds))),
+      rateCell(r),
+      h('div', { class: 'lf-dest' }, h('span', { class: 'lf-key' }, 'Destination'), h('span', { class: 'help' }, r.folder_id ? folderLabel(r.folder_id) : '—')),
+      pb.live ? h('button', { type: 'button', class: 'btn btn-watch', 'data-key': `live-${r.id}`, 'aria-pressed': on ? 'true' : 'false',
+        'aria-label': `Regarder « ${r.source_name} » en direct`, onclick: () => openViewer(r, `live-${r.id}`) }, icon('play', { size: 13 }), 'Regarder')
+        : h('span', { class: 'help lf-wait' }, pb.text || 'Pas de proxy en direct'),
+      src?.can_record && (src.rec_armed || src.scheduled_title) ? h('button', { type: 'button', class: 'itl-btn itl-btn-stop', 'data-key': `live-stop-${r.id}`,
+        'aria-label': `Arrêter l’enregistrement de « ${src.name} »`, onclick: () => recAction(src, false) }, '■ STOP') : h('span'),
+      liveTech(r, src));
+  };
+  // Informations techniques du flux ; adresse, port, latence et chiffrement : seulement à qui l'API les donne (gestion des sources).
+  const encryption = (s) => (s.protocol === 'rtmp' ? (s.config.tls ? 'RTMPS (TLS)' : 'Aucun') : `AES-${s.config.key_length * 8}`);
+  const liveTech = (r, s) => {
+    const code = s?.address ? h('code', { title: s.address }, s.address) : null;
+    const item = (label, value) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
+    return h('div', { class: 'lf-tech' }, h('dl', {}, item('Volume', formatBytes(r.bytes_received)),
+      s?.address ? [item('Port', `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
+        s.protocol === 'rtmp' ? null : item('Latence', `${s.config.latency_ms} ms`),
+        item('Chiffrement', encryption(s)), item('Durée maximale', formatDuration(s.max_duration_seconds))] : null),
+    s?.address ? h('div', { class: 'lf-addr' }, code, copyButton({ value: s.address, select: () => getSelection().selectAllChildren(code) })) : null);
+  };
+  const liveSection = (items) => {
+    for (const id of rates.keys()) if (!items.some((r) => r.id === id)) rates.delete(id);
+    thumbs.update(items);
+    return items.length ? h('section', { 'aria-labelledby': 'h-live-flows', class: 'live-flows' },
+      h('h2', { id: 'h-live-flows' }, 'En direct ', h('span', { class: 'lf-count' }, String(items.length))),
+      h('ul', { class: 'lf-list' }, items.map(liveRow))) : null;
+  };
   // Média créé : lecteur flottant de la fiche.
   const playAttrs = (r) => ({ 'data-key': `play-${r.id}`, 'aria-pressed': watching?.id === r.id ? 'true' : 'false', onclick: () => openPlayer(r) });
   const playButton = (r) => h('button', { type: 'button', class: 'btn btn-small', ...playAttrs(r) }, icon('play', { size: 14 }), 'Lire');
@@ -710,14 +778,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
     watching = { id: r.id, panel: assetPlayer({ api, signal, host: viewer, assetId: r.asset_id, title: r.source_name,
       onClose: () => { closeViewer(); main.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } }) };
   };
-  const closeViewer = () => { watching?.panel.destroy(); watching = null; replace(viewer); };
-  const openViewer = (r) => {
+  const closeViewer = () => {
+    watching?.panel.destroy(); watching = null; replace(viewer);
+    main.querySelectorAll('[data-live-row] .btn-watch').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  };
+  const openViewer = (r, key = `watch-${r.id}`) => {
     closeViewer();
     const panel = livePanel({ api, recordingId: r.id, title: r.source_name, atLiveEdge: r.live_status === 'live',
       statusText: (st) => (st.state === 'live' ? shortLiveText(st) : liveStatusText(st)) });
     watching = { id: r.id, panel };
     miniPlayer({ host: viewer, title: r.source_name, body: panel.node,
-      onClose: () => { closeViewer(); main.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
+      onClose: () => { closeViewer(); main.querySelector(`[data-key="${key}"]`)?.focus(); } });
+    main.querySelectorAll('[data-live-row] .btn-watch').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.key === `live-${r.id}`)));
     viewer.querySelector('video')?.focus();
   };
 
@@ -760,8 +832,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Enregistrements par état' },
     h('li', {}, h('a', { class: 'chip', href: '#/ingest', 'aria-current': !statusFilter ? 'page' : null }, 'Tous',
-      h('strong', {}, String(Object.values(counts).reduce((a, b) => a + b, 0))))),
-    Object.entries(RECORDING_STATES).map(([k, [label]]) => h('li', {}, h('a', { class: 'chip', href: `#/ingest?status=${k}`,
+      h('strong', {}, String(ENDED.reduce((a, k) => a + (counts[k] || 0), 0))))),
+    Object.entries(RECORDING_STATES).filter(([k]) => ENDED.includes(k)).map(([k, [label]]) => h('li', {}, h('a', { class: 'chip', href: `#/ingest?status=${k}`,
       'aria-current': statusFilter === k ? 'page' : null }, label, h('strong', {}, String(counts[k] || 0))))));
 
   const schedule = (sources, recordings) => {
@@ -777,7 +849,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     try {
       // Page Ingest : SRT et RTMP (MXL : page MXL, un seul parcours par protocole).
       [src, recs, active, tl] = await Promise.all([api.ingestSources(signal, PAGE_PROTOCOLS),
-        api.ingestRecordings({ status: statusFilter || undefined, protocol: PAGE_PROTOCOLS, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal),
+        api.ingestRecordings({ status: statusFilter || ENDED.join(','), protocol: PAGE_PROTOCOLS, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal),
         api.ingestRecordings({ status: 'receiving', protocol: PAGE_PROTOCOLS, limit: 100 }, signal),
         fetchTimeline(timeline.window())]);
     } catch (err) {
@@ -816,12 +888,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
       ontoggle: (e) => { configOpen = e.currentTarget.open; sessionStorage.setItem('mam.ingest.config', configOpen ? 'open' : 'closed'); } },
     h('summary', { 'data-key': 'config-summary' }, `Sources et destinations (${src.items.length} source${src.items.length > 1 ? 's' : ''})`), config));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
-    children.push(h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),
+    children.push(liveSection(active.items), h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),
       recs.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', {}, `${recs.total} enregistrement${recs.total > 1 ? 's' : ''}${info.pages > 1 ? ` — page ${page} sur ${info.pages}` : ''}`),
         h('thead', {}, h('tr', {}, ['Source', 'État', 'Début', 'Durée', 'Taille', 'Débit', 'Fin', 'Erreur', 'Média'].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, recs.items.map(recordingRow))))
-        : stateBox({ kind: 'empty', title: statusFilter ? 'Aucun enregistrement dans cet état' : 'Aucun enregistrement pour l’instant',
+        : stateBox({ kind: 'empty', title: statusFilter ? 'Aucun enregistrement dans cet état' : 'Aucun enregistrement terminé',
           message: statusFilter ? null : 'Chaque flux reçu apparaît ici, puis comme média dans le dossier de destination.' }),
       info.pages > 1 ? h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: page <= 1, onclick: () => navigate('/ingest', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -831,7 +903,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const keep = focusKey || (live.contains(active_) ? active_?.dataset?.key : null);
     replace(live, ...children);
     if (keep) { live.querySelector(`[data-key="${keep}"]`)?.focus({ preventScroll: true }); focusKey = null; }
-    schedule(src.items, recs.items);
+    schedule(src.items, [...active.items, ...recs.items]);
   }
 
   replace(main, pageHeader('Ingest'), loadingState('Chargement…'));

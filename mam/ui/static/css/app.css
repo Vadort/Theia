@@ -679,6 +679,28 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .ingest-source .actions { margin-top: .75rem; padding-top: .65rem; border-top: 1px solid var(--border); }
 .ingest-source input[readonly] { width: 100%; }
 .ingest-form h2 { margin-top: 0; }
+/* « Regarder en direct » : contour et triangle rouges, plein seulement quand le lecteur est ouvert. */
+.btn-watch { border-color: color-mix(in srgb, var(--live) 55%, var(--border-strong)); background: transparent; }
+.btn-watch:hover { background: color-mix(in srgb, var(--live) 12%, transparent); }
+.btn-watch .icon { color: var(--live); fill: currentColor; stroke: none; }
+.btn-watch[aria-pressed="true"] { background: color-mix(in srgb, var(--live) 18%, transparent); border-color: var(--live); }
+/* Flux en cours : une ligne par flux. */
+.live-flows { margin: 0 0 1.5rem; } .live-flows .lf-count { color: var(--muted); font-weight: 500; }
+.lf-list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.lf-row { display: grid; grid-template-columns: 128px minmax(0, 1.5fr) 5.5rem 6.5rem minmax(0, 1.1fr) 7rem 4.2rem; align-items: center; gap: .6rem 1.1rem; padding: .6rem .8rem; }
+.lf-row + .lf-row { border-top: 1px solid var(--border); }
+.lf-img { width: 128px; height: 72px; border-radius: var(--radius); overflow: hidden; background: #000; } .lf-img canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.lf-name strong, .lf-key, .lf-dest .help { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .lf-row .help { margin: 0; }
+.lf-key { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; } .lf-time { font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lf-rate svg { display: block; width: 90px; height: 22px; } .lf-rate polyline { fill: none; stroke: var(--muted); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.lf-img { grid-row: span 2; align-self: start; }
+.lf-tech { grid-column: 2 / -1; display: grid; gap: .1rem; font-size: .8rem; }
+.lf-tech dl { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; margin: 0; } .lf-tech dl > div { display: flex; gap: .35rem; } .lf-tech dt { color: var(--muted); font-weight: 400; } .lf-tech dd { margin: 0; font-variant-numeric: tabular-nums; }
+.lf-addr { display: flex; align-items: center; gap: .2rem; min-width: 0; max-width: 100%; } .lf-addr code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .76rem; }
+.lf-row .lf-wait { font-size: .74rem; line-height: 1.25; }
+@media (max-width: 1100px) { .lf-row { grid-template-columns: 128px minmax(0, 1fr) 5.5rem 7rem 4.2rem; } .lf-rate, .lf-dest { display: none; } }
+@media (max-width: 640px) { .lf-row { grid-template-columns: 96px minmax(0, 1fr) auto; } .lf-img { width: 96px; height: 54px; } .lf-tech { grid-column: 1 / -1; } .lf-row > :nth-child(3) .lf-key { display: none; } }
+
 /* Timeline des sources SRT (page Ingest) : une ligne fine par source, axe du temps qui défile, ligne « maintenant ». */
 .ingest-timeline { display: grid; gap: .5rem; margin-bottom: 1rem; }
 .itl-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .4rem .55rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }

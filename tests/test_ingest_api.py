@@ -190,6 +190,10 @@ def test_recordings_filtered_by_rights(world):
     assert contrib["items"][0]["asset_id"] is None                              # média absent (supprimé)
     assert client.get("/ingest/recordings", headers=login("autre")).json()["total"] == 0
     assert client.get("/ingest/recordings?status=bidon", headers=login("admin")).status_code == 422
+    assert client.get("/ingest/recordings?status=finalizing,bidon", headers=login("admin")).status_code == 422
+    ended = client.get("/ingest/recordings?status=finalizing,completed,failed", headers=login("admin")).json()
+    assert ended["total"] == sum(ended["counts"][k] for k in ("finalizing", "completed", "failed"))
+    assert all(r["status"] != "receiving" for r in ended["items"])
 
 
 def test_recordings_overlapping_time_window_for_timeline(world):

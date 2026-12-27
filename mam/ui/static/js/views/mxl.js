@@ -8,6 +8,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { assetPlayer, openIcon, playIcon } from '../assetplayer.js';
 import { copyText } from '../copy.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
+import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
 import { ingestTargets } from './ingest.js';
 import { folderPath, uploadableFolders } from '../perm.js';
@@ -633,8 +634,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
       : h('div', { class: 'mxl-preview' },
         watching?.flow === f.id ? h('p', { class: 'help', role: 'status' }, 'Lecture en cours ci-dessous.')
           : h('div', { class: 'mxl-preview-empty', role: 'status' }, f.state === 'stopped' ? 'Flux arrêté : aucun écrivain, rien à regarder.'
-            : h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'mxl-watch', onclick: () => (recLive ? openLive(recLive) : watchFlow(f)) },
-              'Regarder en direct')),
+            : h('button', { type: 'button', class: 'btn btn-watch requires-online', id: 'mxl-watch', onclick: () => (recLive ? openLive(recLive) : watchFlow(f)) },
+              icon('play', { size: 13 }), 'Regarder en direct')),
         h('p', { class: 'help' }, recLive ? 'Pendant l’enregistrement : vidéo du proxy en direct de l’enregistrement (H.264, avec le son).'
           : 'Vraie vidéo du flux, sans enregistrement : aperçu léger encodé à la demande (H.264 288 lignes, 12,5 i/s, sans son), premières images en quelques secondes ; arrêté à la fermeture du lecteur (10 min au plus).'));
 

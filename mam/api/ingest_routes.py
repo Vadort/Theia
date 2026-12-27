@@ -36,6 +36,8 @@ log = logging.getLogger("mam.api.ingest")
 router = APIRouter(prefix="/ingest", tags=["ingest"])
 HEARTBEAT_STALE_SECONDS = 20
 PROTOCOLS = "^[a-z0-9]{1,32}(,[a-z0-9]{1,32}){0,7}$"
+_STATUS = "(receiving|finalizing|completed|failed)"
+RECORDING_STATUSES = f"^{_STATUS}(,{_STATUS}){{0,3}}$"
 
 
 def field_error(loc: list[str], message: str, code: int = 422) -> HTTPException:
@@ -699,7 +701,7 @@ def delete_source(source_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
 def list_recordings(db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(require_scope("read"))],
                     source_id: Annotated[uuid.UUID | None, Query()] = None,
-                    status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
+                    status_: Annotated[str | None, Query(alias="status", pattern=RECORDING_STATUSES, description="un état ou plusieurs, séparés par des virgules")] = None,
                     protocol: Annotated[str | None, Query(pattern=PROTOCOLS, description="ex. srt,rtmp (la page Ingest) ou mxl (la page MXL)")] = None,
                     since: Annotated[datetime | None, Query(description="timeline : enregistrements encore en cours ou terminés après cet instant")] = None,
                     until: Annotated[datetime | None, Query(description="timeline : enregistrements commencés avant cet instant")] = None,
@@ -726,7 +728,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
     if source_id:
         filters.append(IngestRecording.source_id == source_id)
     if status_:
-        filters.append(IngestRecording.status == status_)
+        filters.append(IngestRecording.status.in_(status_.split(",")))
     if until:
         filters.append(IngestRecording.started_at < until)
     if since:   # encore en cours (sans fin) ou terminé après le début de la plage

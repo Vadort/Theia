@@ -188,7 +188,9 @@ Le détail de chaque brique est dans [workflows.md](workflows.md).
 
 - **Timeline des sources** : une ligne par source, enregistrements et créneaux planifiés sur un axe du temps.
 - **● REC / ■ STOP** par source, et planification à la souris ou avec **Planifier un enregistrement**.
-- **Regarder en direct** pendant la réception ; **Lire** dès que le média est créé.
+- **En direct** : une ligne par flux en cours (image, durée, débit, destination, volume, port, latence,
+  chiffrement, adresse à copier, **■ STOP**). **Regarder** ouvre le petit
+  lecteur en bas à droite, comme pour un média ; **Lire** dès que le média est créé.
 - **Configuration des sources et destinations** (panneau repliable) : création guidée en trois étapes, **Tester la
   configuration** avant d'enregistrer, démarrer / arrêter / redémarrer l'écoute. Toute action qui couperait une réception
   demande une confirmation. La phrase secrète n'est jamais réaffichée.

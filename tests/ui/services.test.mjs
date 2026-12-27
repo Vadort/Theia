@@ -1840,3 +1840,21 @@ test('ingest RTMP : clé de flux contrôlée, ni latence ni chiffrement demandé
   assert.deepEqual(validateSource({ ...src, passphrase: '' }, { creating: false, protocol: RTMP }), {});
   assert.ok(validateSource({ ...src, port: '9000' }, { creating: true, protocol: RTMP }).port);
 });
+
+test('flux en direct : débit récent, courbe et image à rafraîchir', async () => {
+  const { addRate, sparkPoints } = await import('../../mam/ui/static/js/views/ingest.js');
+  const { thumbSegment, REFRESH_MS } = await import('../../mam/ui/static/js/livethumb.js');
+  assert.deepEqual(addRate([], { t: 10, bytes: 0 }, { t: 12, bytes: 1000 }), [4000]);
+  assert.deepEqual(addRate([1], { t: 10, bytes: 500 }, { t: 12, bytes: 0 }), [1]);      // compteur reparti de zéro
+  assert.deepEqual(addRate([1], { t: 10, bytes: 0 }, { t: 10, bytes: 9 }), [1]);
+  assert.equal(addRate(Array(20).fill(1), { t: 0, bytes: 0 }, { t: 1, bytes: 1 }).length, 20);
+  assert.equal(sparkPoints([5], 90, 22), '');
+  assert.equal(sparkPoints([0, 10], 90, 22), '0.0,21.0 90.0,1.0');
+  const rec = { live_status: 'live', live_segments: 4 };
+  assert.equal(thumbSegment(rec, null, 0), 3);
+  assert.equal(thumbSegment({ ...rec, live_segments: 0 }, null, 0), -1);
+  assert.equal(thumbSegment({ ...rec, live_status: 'pending' }, null, 0), -1);
+  assert.equal(thumbSegment(rec, { at: 0, index: 2 }, REFRESH_MS - 1), -1);             // image encore récente
+  assert.equal(thumbSegment(rec, { at: 0, index: 2 }, REFRESH_MS), 3);
+  assert.equal(thumbSegment(rec, { at: 0, index: 3 }, REFRESH_MS), -1);                 // même segment
+});
