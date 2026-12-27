@@ -68,6 +68,7 @@ P.add_argument("--wf-cases", default="", help="--wf-masters : seulement les cas 
 P.add_argument("--wf-sftp", default="", help="HÔTE:PORT d'un serveur SFTP de test (posé par swarm.sh) : livraison des paquets et watch folder distant")
 P.add_argument("--wf-teletext", default="", help="FICHIER[,PAGE] : MPEG-TS avec sous-titres Teletext, pour leur extraction")
 P.add_argument("--features", type=int, default=0, help="tour des fonctions (features.py) : un tour toutes les N secondes, 0 : aucun")
+P.add_argument("--feature-cases", default="", help="--features : seulement les contrôles dont le nom correspond à cette expression, un seul tour")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -1313,23 +1314,34 @@ def workflow_load():
 feature_rows: list = []
 
 
+def sftp_ready():
+    """Destination SFTP de test, attendue 10 min : elle est posée quand trois médias courts sont prêts."""
+    limit = time.monotonic() + 600
+    while A.wf_sftp and not SFTP_TARGET and time.monotonic() < min(limit, END) and not halted() and not stopped():
+        time.sleep(3)
+    return SFTP_TARGET
+
+
 def features_load():
     """--features N : tour des fonctions (features.py) toutes les N secondes, tant qu'il reste de quoi en finir un."""
     from features import Tour
     shorts = [f for f in media_files if media_seconds(f) <= 30] or media_files
     tour = Tour({"client": Client, "admin_pw": ADMIN_PW, "op_pw": OP_PW, "folder": FOLDER, "created": CREATED, "save": save_created, "multipart": multipart,
                  "work": WORK, "stop": lambda: halted() or stopped(), "log": log, "source": lambda: sources[tour.turn % len(sources)]["id"] if sources else None,   # une autre source à chaque tour
-                 "target": lambda: SFTP_TARGET, "clip": lambda n=0: shorts[n % len(shorts)]})
+                 "target": sftp_ready, "clip": lambda n=0: shorts[n % len(shorts)]})
     tour.rows = feature_rows
     begin = time.monotonic()
     while not halted() and not stopped() and (tour.turn == 0 or time.monotonic() < END - 1800):
         t = time.monotonic()
         try:
-            tour.once()
+            tour.once({fn for name, fn in tour.CHECKS if re.search(A.feature_cases, name)})
         except Exception as exc:                            # noqa: BLE001 — un tour perdu ne doit pas arrêter le test
             feature_rows.append({"check": "tour", "turn": tour.turn, "status": "échec", "detail": f"{type(exc).__name__} : {exc}"[:400]})
         log(f"tour des fonctions {tour.turn} : {sum(r['status'] == 'ok' for r in feature_rows if r['turn'] == tour.turn)} contrôle(s) réussi(s), "
-            f"{[r['check'] for r in feature_rows if r['turn'] == tour.turn and r['status'] == 'échec']} en échec, {time.monotonic() - t:.0f} s")
+            f"{[r['check'] for r in feature_rows if r['turn'] == tour.turn and r['status'] == 'échec']} en échec, "
+            f"{[r['check'] for r in feature_rows if r['turn'] == tour.turn and r['status'] == 'écarté']} écarté(s), {time.monotonic() - t:.0f} s")
+        if A.feature_cases:
+            break
         while time.monotonic() < min(t + A.features, END) and not halted() and not stopped():
             time.sleep(2)
     log(f"tour des fonctions : {tour.turn} tour(s) en {time.monotonic() - begin:.0f} s")

@@ -126,7 +126,7 @@ class Tour:
         self.check(r["status"] == "succeeded", f"job {r['status']} : {(bad or {}).get('label')} — {str((bad or {}).get('error'))[:200]}")
         return r
 
-    def run(self, name, bricks, asset_id, ports=None):
+    def run(self, name, bricks, asset_id, ports=None, urgent=True):
         """Chaîne de briques lancée sur un média ; `ports` : sorties à relier pour les briques qui en ont plusieurs."""
         nodes = [("t", "manual", {}), *((f"b{n}", b, p) for n, (b, p) in enumerate(bricks, 1)), ("e", "end", {"outcome": "success"})]
         edges = [("t", "out", "b1")]
@@ -135,7 +135,8 @@ class Tour:
         w = self.workflow(name, nodes, edges)
         try:
             r = self.call("POST", f"/workflows/{w['id']}/runs", {"asset_id": asset_id}, 201)
-            self.call("PATCH", f"/workflow-runs/{r['id']}", {"priority": "urgent"})
+            if urgent:
+                self.call("PATCH", f"/workflow-runs/{r['id']}", {"priority": "urgent"})
             r = self.finished(r["id"])
             return " | ".join(str((s.get("output") or {}).get("message") or "")[:90] for s in r["steps"] if s["brick"] not in ("manual", "end"))
         finally:
@@ -445,6 +446,25 @@ class Tour:
         self.check(st == 200 and hashlib.sha256(raw).digest() == want, f"original restauré différent ({st})")
         return "archivé, restauré, identique"
 
+    def archive_workflow(self):
+        """Même aller-retour par un workflow : empreinte, Archiver, Restaurer, empreinte vérifiée. Priorité ordinaire : comme un job lancé par un utilisateur."""
+        target = self.e["target"]()
+        if not target:
+            raise Skipped("pas de destination SFTP de test (--wf-masters)")
+        a = self.ready(self.upload("LOADTEST workflow archive", self.e["clip"]())["id"], proxy=True)
+        with open(self.e["clip"](), "rb") as f:
+            want = hashlib.sha256(f.read()).hexdigest()
+        verify = ("media.checksum", {"source": "original", "algo": "sha256", "mode": "verify", "expected": want})
+        t = time.monotonic()
+        out = self.run("archivage", [verify, ("asset.archive", {"mode": "remote", "target_id": target, "subdir": "{date}"})], a["id"], urgent=False)
+        state = self.call("GET", f"/assets/{a['id']}/archive")
+        self.check(state.get("action") == "restore", f"média non archivé après le workflow : {out}")
+        sent = time.monotonic() - t
+        self.run("restauration", [("asset.restore", {"keep_archive": False}), verify], a["id"], urgent=False)
+        st, raw = self.c.request("GET", f"/assets/{a['id']}/original", timeout=120)
+        self.check(st == 200 and hashlib.sha256(raw).hexdigest() == want, f"original restauré différent ({st})")
+        return f"archivé en {sent:.0f} s, restauré en {time.monotonic() - t - sent:.0f} s, identique"
+
     # --- Boucle ---------------------------------------------------------------------------------------------------
     CHECKS = (("pages et réglages (lecture)", "pages"), ("comptes, groupes, droits, double authentification", "rights"), ("jetons d'API", "tokens"),
               ("recherche avancée et enregistrée", "advanced_search"), ("dépôt en morceaux", "chunked"), ("versions", "versions"),
@@ -452,7 +472,8 @@ class Tour:
               ("planification, STOP, REC", "recording"), ("essai d'un script", "script_test"), ("brique Script", "script_brick"),
               ("échelle, pistes audio, OCR, rapport", "picture_sound"), ("pièces jointes et marqueurs", "attachments"),
               ("copie, copie virtuelle, renommage", "copies"), ("fiche annexe", "sidecar"), ("validation et attente", "approval"),
-              ("déclencheurs", "triggers"), ("archivage et restauration", "archive"))
+              ("déclencheurs", "triggers"), ("archivage et restauration", "archive"),
+              ("archivage par un workflow", "archive_workflow"))
 
     def once(self, only=None):
         self.turn += 1
