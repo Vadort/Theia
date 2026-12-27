@@ -61,7 +61,7 @@ Une ligne par source, sur un axe du temps en heure locale.
 - **Cliquer un bloc** : début, fin, durée, volume, raison de fin, erreur, et les actions lire, regarder en direct, ouvrir le
   média ou relancer l'envoi.
 
-Les sources, les adresses et les destinations sont dans le panneau repliable sous la timeline.
+Chaque source a un menu **⋯** à côté de son nom : copier son adresse, tester, modifier, arrêter ou redémarrer l'écoute, supprimer.
 
 ### Planification
 

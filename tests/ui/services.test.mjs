@@ -761,7 +761,7 @@ test('stockage : adresse, états de connexion et d’indexation, actions sans am
 });
 
 test('ingest : port libre proposé, phrase secrète générée, format pivot, part des limites', async () => {
-  const { freePort, generatePassphrase, pivotText, ratio } = await import('../../mam/ui/static/js/views/ingest.js');
+  const { freePort, generatePassphrase, pivotText } = await import('../../mam/ui/static/js/views/ingest.js');
   assert.equal(freePort([{ listen_port: 9000 }, { listen_port: 9001 }], SRT), 9002);
   assert.equal(freePort([], SRT), 9000);
   const p = generatePassphrase((n) => Uint32Array.from({ length: n }, (_, i) => i));
@@ -772,9 +772,6 @@ test('ingest : port libre proposé, phrase secrète générée, format pivot, pa
   assert.equal(pivotText(settings), 'MXF XDCAM HD422 — généré automatiquement après la réception');
   assert.equal(pivotText({ ...settings, auto: false }), 'MXF XDCAM HD422 — généré à la demande depuis la fiche');
   assert.match(pivotText({ profile: 'none' }), /désactivé/);
-  assert.equal(ratio(30, 60), 0.5);
-  assert.equal(ratio(90, 60), 1);
-  assert.equal(ratio(0, 0), 0);
 });
 
 test('format pivot : libellé et résumé court de la décision', async () => {

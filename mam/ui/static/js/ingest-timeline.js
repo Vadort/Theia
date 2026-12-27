@@ -163,7 +163,7 @@ export function moveSlot(o, delta, sourceId, step = 5) {
   return { start: ms(o.start) + d, end: ms(o.end) + d, source_id: sourceId || o.source_id };
 }
 
-export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, onResize,
+export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onMenu, hasMenu = () => false, onSlot, onPlan, onResize,
   canResize = () => false, onMove, canMove = () => false, onSlotMenu, thumbUrl = () => null, previewUrl = () => null, liveUrl = () => null, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
   if (!(span >= ZOOM_MIN && span <= ZOOM_MAX)) span = 240;
@@ -611,7 +611,8 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
       return h('div', { class: 'itl-row', 'data-tl-source': row.key },
         h('div', { class: 'itl-label' },
           h('div', { class: 'itl-name' }, h('span', { class: `itl-dot is-${s ? s.state : 'deleted'}${ctl?.waiting ? ' is-armed' : ''}`, 'aria-hidden': 'true' }),
-            h('strong', {}, row.name), h('span', { class: 'itl-sub' }, stateText)),
+            h('strong', {}, row.name), h('span', { class: 'itl-sub' }, stateText),
+            s && hasMenu(s) ? h('button', { type: 'button', class: 'itl-more', 'data-key': `menu-${s.id}`, 'aria-haspopup': 'menu', title: 'Actions', 'aria-label': `Actions pour la source « ${s.name} »`, onclick: (e) => onMenu?.(s, e.currentTarget) }, '⋯') : null),
           ctl ? h('div', { class: 'itl-rec' }, recBtn('rec', '● REC', ctl.rec, onRec), recBtn('stop', '■ STOP', ctl.stop, onStop), timer)
             : timer ? h('div', { class: 'itl-rec' }, timer) : null),
         (() => {

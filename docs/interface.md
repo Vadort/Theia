@@ -191,8 +191,8 @@ Le détail de chaque brique est dans [workflows.md](workflows.md).
 - **En direct** : une ligne par flux en cours (image, durée, débit, destination, volume, port, latence,
   chiffrement, adresse à copier, **■ STOP**). **Regarder** ouvre le petit
   lecteur en bas à droite, comme pour un média ; **Lire** dès que le média est créé.
-- **Configuration des sources et destinations** (panneau repliable) : création guidée en trois étapes, **Tester la
-  configuration** avant d'enregistrer, démarrer / arrêter / redémarrer l'écoute. Toute action qui couperait une réception
+- **Nouvelle source** : création guidée en trois étapes, **Tester la configuration** avant d'enregistrer.
+- Menu **⋯** d'une source, sur sa ligne : copier l'adresse, tester, modifier, démarrer / arrêter / redémarrer l'écoute, supprimer. Toute action qui couperait une réception
   demande une confirmation. La phrase secrète n'est jamais réaffichée.
 
 Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt-et-rtmp).

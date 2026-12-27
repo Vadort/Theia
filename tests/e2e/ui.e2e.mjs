@@ -613,9 +613,9 @@ await step('Jobs : « Supprimer le job » par clic droit (administrateur : confi
 await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, enregistré puis indexé dans la médiathèque', async () => {
   await go('#/ingest');
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
-  await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
-  // Timeline des sources (remplace la vue des sources) : vide, configuration ouverte tant qu'il n'y a aucune source
-  assert(await js('document.querySelector(".ingest-timeline .itl-empty")?.textContent === "Aucune source." && document.querySelector("#ingest-config").open'), 'timeline vide et configuration ouverte');
+  await waitFor('document.querySelector("main").innerText.includes("Aucune source")', 'état vide des sources');
+  // Timeline des sources (remplace la vue des sources) : vide tant qu'il n'y a aucune source
+  assert(await js('document.querySelector(".ingest-timeline .itl-empty")?.textContent === "Aucune source."'), 'timeline vide');
   assert(await countLabel('Nouvelle source') === 1, '« Nouvelle source » en double (en-tête et état vide)');
   // MXL : un seul parcours, la page MXL ; la page Ingest ne propose que SRT.
   assert(!(await js('Boolean(document.querySelector("#h-mxl") || document.querySelector("#new-mxl-source"))')), 'MXL encore présent sur la page Ingest');
@@ -641,12 +641,17 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await shot('14a2-ingest-test');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("Source « Plateau test » créée")', 'source créée');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'en écoute', 20000);
-  const addr = await js('document.querySelector(".ingest-source input[readonly]").value');
+  await waitFor('document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening")', 'en écoute', 20000);
+  // Commandes de la source : menu ⋯ de sa ligne
+  const sourceAction = async (label) => {
+    await js('document.querySelector(".itl-more").click(); true');
+    await click(label, '.context-menu button');
+  };
+  await sourceAction('Copier l’adresse de l’émetteur');
+  await waitFor('document.querySelector("main").innerText.includes("Adresse de « Plateau test »")', 'adresse affichée');
+  const addr = await js('/srt:\\/\\/\\S+/.exec(document.querySelector("main").innerText)[0]');
   assert(addr.startsWith('srt://127.0.0.1:19600?mode=caller'), `adresse : ${addr}`);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'phrase secrète présente dans la page');
-  assert(await js('[...document.querySelectorAll("#h-dest ~ .table-wrap tbody tr")].some(r => r.innerText.includes("Plateau test") && r.innerText.includes("Actualités") && r.innerText.includes("MPEG-TS"))'), 'destination non affichée');
-  assert(await countLabel('Changer') === 0 && await countLabel('Modifier') === 1, 'modification de la source en double (carte et tableau des destinations)');
   await shot('14b-ingest-en-ecoute');
   assert(await js('!!document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening") && document.querySelector(".itl-row[data-tl-source]").innerText.includes("Plateau test")'), 'source en écoute sur la timeline');
   // REC / STOP : sans REC rien n'est enregistré ; REC armé avant l'émetteur → « en attente du flux »
@@ -656,13 +661,13 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
     '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
-  await waitFor('document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")', 'réception visible', 15000);
-  await waitFor('document.querySelector(".ingest-live .live-stats")?.innerText.includes("Mbit/s") && document.querySelector(".ingest-live progress")', 'débit et limites pendant la réception', 10000);
+  await waitFor('document.querySelector("[data-live-row]")?.innerText.includes("Plateau test")', 'réception visible', 15000);
+  await waitFor('document.querySelector("[data-live-row]")?.innerText.includes("Mbit/s") && document.querySelector("[data-live-row]").innerText.includes("AES-128")', 'débit et informations techniques pendant la réception', 10000);
   // Prévenir avant d'interrompre un flux : redémarrer l'écoute pendant la réception demande confirmation
-  await click('Redémarrer l’écoute');
+  await sourceAction('Redémarrer l’écoute');
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Un flux est en cours de réception")', 'confirmation avant interruption');
   await click('Annuler', 'dialog button');
-  await waitFor('!document.querySelector("dialog[open]") && document.querySelector(".ingest-live")', 'réception non interrompue');
+  await waitFor('!document.querySelector("dialog[open]") && document.querySelector("[data-live-row]")', 'réception non interrompue');
   await shot('14c-ingest-reception');
   // Timeline : bloc « En enregistrement » qui finit sur la ligne « maintenant » ; clic → détail de l'enregistrement
   await waitFor('document.querySelector(".itl-block.itl-receiving")', 'enregistrement en cours sur la timeline', 15000);
@@ -706,7 +711,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor(`document.querySelector(".ingest-viewer video").currentTime > ${t0} + 1`, 'lecture qui avance', 15000);
   const st0 = await js('(e => e ? e.dataset.state + " : " + e.innerText : "absent")(document.querySelector(".ingest-viewer .live-status"))');
   await waitFor('document.querySelector(".ingest-viewer .live-status")?.dataset.state === "live"', `état « en direct » (actuel : ${st0})`, 10000);
-  const liveState = await js('[document.querySelector(".ingest-viewer .live-status").innerText, document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")].join("|")');
+  const liveState = await js('[document.querySelector(".ingest-viewer .live-status").innerText, Boolean(document.querySelector("[data-live-row]"))].join("|")');
   assert(/^En direct/.test(liveState) && liveState.endsWith('|true'), `lecture pendant la réception : ${liveState}`);
   await shot('14c2-ingest-proxy-en-direct');
   await new Promise((r) => sender.on('exit', r));
@@ -765,13 +770,13 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur").click(); true');
   await waitFor('!document.querySelector(".ingest-viewer video") && document.activeElement?.dataset.key?.startsWith("play-")', 'lecteur fermé, focus rendu');
   // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
-  await click('Arrêter l’écoute');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Arrêtée") && [...document.querySelectorAll("button")].some(b => b.textContent === "Démarrer l’écoute")', 'écoute arrêtée', 20000);
-  await click('Démarrer l’écoute');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'écoute redémarrée', 20000);
-  await click('Redémarrer l’écoute');
+  await sourceAction('Arrêter l’écoute');
+  await waitFor('document.querySelector(".itl-row[data-tl-source] .itl-dot.is-stopped")', 'écoute arrêtée', 20000);
+  await sourceAction('Démarrer l’écoute');
+  await waitFor('document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening")', 'écoute redémarrée', 20000);
+  await sourceAction('Redémarrer l’écoute');
   await waitFor('document.querySelector("main").innerText.includes("Écoute de « Plateau test » redémarrée")', 'redémarrage demandé');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'de nouveau en écoute', 20000);
+  await waitFor('document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening")', 'de nouveau en écoute', 20000);
   // Planification : glisser sur la ligne de la source (après « maintenant ») → formulaire prérempli → créneau planifié ;
   // clic sur le créneau → modification / suppression avec confirmation.
   const drag = JSON.parse(await js(`(() => { const t = document.querySelector('.itl-row[data-tl-source] .itl-track'); t.scrollIntoView({block: 'center'});

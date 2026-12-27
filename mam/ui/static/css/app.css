@@ -666,15 +666,6 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .ingest-sources { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
 .ingest-source h3 { margin: 0; font-size: 1.05rem; }
 .ingest-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .5rem; }
-/* Réception en direct : repère « à l'antenne » (rouge) sur fond neutre, chiffres lisibles d'un coup d'œil. */
-.ingest-live { padding: .55rem .75rem; margin: .55rem 0 .75rem; border-radius: var(--radius); color: var(--text);
-  background: color-mix(in srgb, var(--live) 9%, var(--surface-2)); border: 1px solid color-mix(in srgb, var(--live) 35%, var(--border)); border-left: 3px solid var(--live); }
-.ingest-live p { margin: 0 0 .35rem; }
-.ingest-live .live-stats { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: .2rem 0 .45rem; }
-.ingest-live .live-stats dt { font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.ingest-live .live-stats dd { margin: 0; font-size: 1.15rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.ingest-live .limit { display: grid; gap: .2rem; font-size: .82rem; color: var(--muted); }
-.ingest-live progress { width: 100%; height: .35rem; accent-color: var(--live); }
 .ingest-source > .field, .ingest-source dl.meta { margin-top: .5rem; }
 .ingest-source .actions { margin-top: .75rem; padding-top: .65rem; border-top: 1px solid var(--border); }
 .ingest-source input[readonly] { width: 100%; }
@@ -722,6 +713,8 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .itl-name { display: flex; align-items: center; gap: .45rem; min-width: 0; font-size: .85rem; }
 .itl-name strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .itl-sub { font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.itl-more { margin-left: auto; flex: none; padding: 0 .4rem; border: 0; border-radius: var(--radius); background: none; color: var(--muted); font: inherit; font-weight: 700; line-height: 1.2rem; cursor: pointer; }
+.itl-more:hover { color: var(--text); background: var(--surface-3); }
 .itl-rec { display: flex; align-items: center; gap: .3rem; }
 .itl-btn { padding: 0 .45rem; font: inherit; font-size: .7rem; font-weight: 600; line-height: 1.15rem; border-radius: var(--radius); border: 1px solid var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; }
 .itl-btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -786,8 +779,6 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .itl-detail { margin-bottom: 1rem; }
 .itl-detail .itl-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; }
 .itl-detail h3 { margin: 0; font-size: 1.05rem; }
-.ingest-config > summary { cursor: pointer; font-weight: 600; padding: .5rem 0; }
-.ingest-config[open] > summary { margin-bottom: .5rem; }
 .live-panel .live-status[data-state="live"]::before { content: "● "; color: var(--live); }
 .live-panel .actions { margin-top: .25rem; }
 .ingest-viewer:empty { display: none; }
@@ -1742,7 +1733,6 @@ progress::-webkit-progress-bar { background: var(--surface-3); }
 progress::-webkit-progress-value { background: currentColor; border-radius: 99px; transition: width .4s; }
 progress::-moz-progress-bar { background: currentColor; border-radius: 99px; }
 progress:indeterminate { background: linear-gradient(90deg, var(--surface-3), var(--primary), var(--surface-3)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
-.ingest-live progress { color: var(--live); }
 .send-progress progress { color: var(--info); }
 .app-main > section + .card, .app-main > div + .help, .app-main > details + .help, .app-main > .help + section.card { margin-top: .75rem; }
 .sends-jobs td .priority-select { width: 5.6rem; }
