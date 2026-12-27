@@ -8,7 +8,6 @@ Importer, indexer, rechercher, prévisualiser et diffuser vos médias, avec des 
 et des traitements FFmpeg isolés.
 
 [![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://github.com/Vadort/Theia/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Vadort/Theia/actions/workflows/tests.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
@@ -24,7 +23,7 @@ et des traitements FFmpeg isolés.
 
 > **In English** — Theia is an open source Media Asset Management system for broadcast and video production: ingest
 > (upload, SRT, RTMP, SMB/NFS), search, H.264 proxies, per-folder permissions, and a visual workflow engine (transcoding, QC,
-> transcription, delivery). It runs on Docker Compose or Docker Swarm. The web interface is available in English and
+> transcription, delivery, archive and partial restore). It runs on Docker Compose or Docker Swarm. The web interface is available in English and
 > French; the documentation is in French. Issues and pull requests in English are welcome.
 
 > **État du projet** : version 0.x, en développement actif. Sauvegardez avant chaque mise à jour.
@@ -37,16 +36,20 @@ et des traitements FFmpeg isolés.
 
 - Dépôt par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste
 - Lecteur avec timecode SMPTE, forme d'onde et raccourcis de montage
-- Recherche rapide en français, filtres de métadonnées, ID court de 6 caractères (`K8M3QZ`)
+- Recherche rapide en français, recherche avancée (est, n'est pas, contient…), ID court de 6 caractères (`K8M3QZ`)
+- Dossiers repliables, sélection et glisser-déposer de plusieurs médias
 - Versions de l'original, champs descriptifs à votre main, transcription cliquable
 - **Subclips** : des extraits IN / OUT qui sont de vrais médias, sans copie de l'original
-- **Projets de montage** Premiere Pro, After Effects et DaVinci Resolve, avec versions et dossier complet
+- **Projets de montage** Premiere Pro, After Effects et DaVinci Resolve, avec versions et dossier complet ;
+  panneaux Premiere Pro et After Effects (bêta)
 
 **Entrées et sorties**
 
 - Ingest **SRT** et **RTMP / RTMPS** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
 - Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
 - **Send to** : livraison au playout au profil PAD, avec rapport de conformité
+- **Archivage** vers SFTP, FTP, S3 ou un NAS, restauration complète ou d'un seul extrait
+- **Conduites** de la rédaction par MOS : vidéos prêtes ou manquantes, statuts renvoyés à la rédaction
 - SFTP, FTPS, S3, Aspera et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule
 
 **Traitements**
@@ -54,17 +57,21 @@ et des traitements FFmpeg isolés.
 - Vignettes, proxys H.264 lisibles dans le navigateur, format pivot au choix
 - Chaque job FFmpeg dans son propre conteneur isolé ; carte NVIDIA utilisée si elle est là
 - **Workflows** visuels : plus de 60 briques à relier (transcodage, contrôle qualité, sonie, sous-titres, OCR, transcription,
-  livraison, archivage, validation par une personne…)
+  livraison, archivage, validation par une personne, script Python…)
 - **Fichiers maîtres** : AVC-Intra, JPEG 2000, AS-11, IMF, DCP, médias Avid ; montage depuis une EDL
+- Sous-titres EBU-STL et SCC, extraction du Teletext et du CEA-608 ; comparaison de deux fichiers image par image
 
 **Administration**
 
-- Droits par dossier, groupes, annuaire **AD / LDAP**, journal d'audit, tokens d'API
+- Droits par dossier, groupes, annuaire **AD / LDAP**, compte d'entreprise **OpenID Connect**, double authentification,
+  journal d'audit, tokens d'API
 - HTTPS, sauvegardes programmées et restauration depuis l'interface, réplique de la base
+- Statistiques d'activité (heures ingérées, livrées, stockées) et journal de diffusion du playout
 - Tableaux de bord **Grafana**, logs, alertes par courriel ou Matrix, contrôle d'intégrité des originaux
 
 **Performances** : 200 utilisateurs simultanés et 25 workflows en parallèle pendant 3 h, sur deux petits serveurs, avec 95 % des requêtes
 en moins de 63 ms ([test de charge](scripts/loadtest/RESULTS-workflows-3h.md)).
+Test le plus récent : [6 h avec 4 enregistrements continus](scripts/loadtest/RESULTS-6h-fonctions.md), 49 enregistrements réussis sur 49.
 
 ## Démarrage rapide
 
@@ -107,8 +114,8 @@ sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # API et données ic
 sudo -E scripts/install.sh --swarm --worker mam@IP_W1 --worker mam@IP_W2   # FFmpeg réparti sur deux workers
 ```
 
-Avec des workers, chaque conteneur FFmpeg est créé sur un worker (24 au plus par worker), l'ingest SRT tourne
-sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
+Avec des workers, chaque conteneur FFmpeg est créé sur un worker (24 au plus par worker), l'ingest SRT et RTMP
+tourne sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
 clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de deux nœuds (un manager, un worker avec GPU). Voir le
 **[guide Swarm](docs/deployment.md)**.
 
@@ -173,7 +180,8 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Développement](docs/development.md) | arborescence, tests, choix techniques |
 
 **Mesures** : [banc de performance](scripts/bench/RESULTS.md), [tests de pannes](scripts/pannes/RESULTS.md), tests de charge de
-[2 h](scripts/loadtest/RESULTS-workflows-2h.md), [3 h](scripts/loadtest/RESULTS-workflows-3h.md) et 5 h ([1](scripts/loadtest/RESULTS-5h.md), [2](scripts/loadtest/RESULTS-5h-proxys.md), [3](scripts/loadtest/RESULTS-5h-sans-subclips.md)),
+[2 h](scripts/loadtest/RESULTS-workflows-2h.md), [3 h](scripts/loadtest/RESULTS-workflows-3h.md), 5 h ([1](scripts/loadtest/RESULTS-5h.md), [2](scripts/loadtest/RESULTS-5h-proxys.md), [3](scripts/loadtest/RESULTS-5h-sans-subclips.md)) et
+[6 h, tour des fonctions](scripts/loadtest/RESULTS-6h-fonctions.md),
 [écritures](scripts/loadtest/RESULTS-ecritures.md), [vidéos longues](scripts/loadtest/RESULTS-longs-medias.md).
 
 ## Stack technique
@@ -192,7 +200,10 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 python -m venv .venv && . .venv/bin/activate
 pip install -e '.[dev]'
 python -m pytest                     # tests unitaires et d'API
+node --test tests/ui/*.test.mjs      # tests de l'interface
 ```
+
+Les tests se lancent sur votre machine : le dépôt n'a pas d'intégration continue.
 
 Les tests de migration et de recherche réelle s'exécutent si `TEST_DATABASE_URL` et `TEST_ES_URL` sont définis.
 Les tests `test_real_*` lancent le vrai FFmpeg de la machine : il doit inclure **libx264** (l'image `media` l'a ; sous
