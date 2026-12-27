@@ -192,6 +192,7 @@ Le détail de chaque brique est dans [workflows.md](workflows.md).
   chiffrement, adresse à copier, **■ STOP**). **Regarder** ouvre le petit
   lecteur en bas à droite, comme pour un média ; **Lire** dès que le média est créé.
 - **Nouvelle source** : création guidée en trois étapes, **Tester la configuration** avant d'enregistrer.
+- **Engrenage** à côté de **Planifier un enregistrement** : choisir une source pour modifier sa configuration, ou en créer une.
 - Menu **⋯** d'une source, sur sa ligne : copier l'adresse, tester, modifier, démarrer / arrêter / redémarrer l'écoute, supprimer. Toute action qui couperait une réception
   demande une confirmation. La phrase secrète n'est jamais réaffichée.
 

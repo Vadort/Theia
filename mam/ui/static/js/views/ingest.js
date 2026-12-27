@@ -31,6 +31,9 @@ export const SOURCE_STATES = {
   listening: ['En écoute', 'ok'], connected: ['Signal présent', 'ok'], receiving: ['Réception en cours', 'processing'], stopped: ['Arrêtée', 'pending'],
   error: ['Erreur', 'failed'], offline: ['Service injoignable', 'warn'],
 };
+/** Canal en une ligne, pour le choisir : nom, protocole, port, état. */
+export const sourceLine = (s) => [s.name, s.protocol.toUpperCase(), s.listen_port ? `port ${s.listen_port}` : null, SOURCE_STATES[s.state]?.[0] || s.state].filter(Boolean).join(' · ');
+
 export const RECORDING_STATES = {
   receiving: ['Réception', 'processing'], finalizing: ['Envoi dans la médiathèque', 'processing'],
   completed: ['Terminé', 'ready'], failed: ['En échec', 'failed'],
@@ -205,6 +208,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
     return seq === tlSeq ? { range, items: data.items, slots: plan.occurrences, schedules: plan.items } : null;
   };
   const planBtn = h('button', { type: 'button', class: 'btn btn-small btn-primary', 'data-key': 'plan-new', hidden: true, onclick: () => planDialog() }, '＋ Planifier un enregistrement');
+  // Engrenage : choisir un canal, puis son formulaire de configuration.
+  const configBtn = h('button', { type: 'button', class: 'btn btn-small btn-icon', 'data-key': 'config-sources', hidden: true, 'aria-haspopup': 'menu', title: 'Configurer les canaux', 'aria-label': 'Configurer les canaux',
+    onclick: (e) => openContextMenu({ ...menuAnchor(e.currentTarget), label: 'Configurer les canaux', returnFocus: e.currentTarget, items: [
+      ...lastSources.filter((s) => s.can_manage).map((s) => ({ label: sourceLine(s), action: () => openForm(s) })),
+      ...(admin && protos.length ? [{ label: '＋ Nouvelle source…', action: () => openForm() }] : [])] }) }, icon('settings', { size: 16 }));
   const takeTimeline = (got) => { tlRange = got.range; tlRecs = got.items; tlSlots = got.slots; tlSchedules = got.schedules; };
   // Planification : formulaire (glisser sur une ligne, bouton « Planifier », clic sur un créneau). Données relues ensuite.
   const planDialog = (initial = {}) => scheduleDialog({ api, sources: lastSources, initial,
@@ -795,6 +803,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (signal.aborted) return;
     lastSources = src.items;
     planBtn.hidden = !lastSources.some((x) => x.can_record);
+    configBtn.hidden = !lastSources.some((x) => x.can_manage);
     try { mediaTok = await mediaToken(api); } catch { mediaTok = null; }      // sans jeton : blocs sans vignette
     if (tl) takeTimeline(tl);
     timeline.setData(src.items, tlRecs, tlSlots);
@@ -849,8 +858,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     msg, formHost,
     h('section', { 'aria-labelledby': 'h-timeline' },
       h('div', { class: 'section-head' }, h('h2', { id: 'h-timeline' }, 'Timeline des sources'),
-        h('div', { class: 'actions' },
-          planBtn)),
+        h('div', { class: 'actions' }, planBtn, configBtn)),
       timeline.node, detail),
     viewer, live);
   await load();

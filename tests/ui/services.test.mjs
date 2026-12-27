@@ -1868,3 +1868,9 @@ test('stockage : espace occupé et stockage affiché', async () => {
   assert.equal(pickStorage([a, off], null), a);           // déconnecté volontairement : pas une erreur
   assert.equal(pickStorage([], null), null);
 });
+
+test('ingest : canal en une ligne dans le menu de configuration', async () => {
+  const { sourceLine } = await import('../../mam/ui/static/js/views/ingest.js');
+  assert.equal(sourceLine({ name: 'Plateau', protocol: 'srt', listen_port: 9000, state: 'receiving' }).startsWith('Plateau · SRT · port 9000 · '), true);
+  assert.equal(sourceLine({ name: 'X', protocol: 'rtmp', listen_port: null, state: 'inconnu' }), 'X · RTMP · inconnu');
+});

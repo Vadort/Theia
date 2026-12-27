@@ -880,6 +880,7 @@ export const EN = {
 "Configuration valide.": "Configuration valid.",
 "Configuration à corriger avant de recevoir un flux.": "Configuration to fix before receiving a stream.",
 "Configuration à corriger.": "Configuration to fix.",
+"Configurer les canaux": "Configure channels",
 "Configurer les sources et destinations": "Configure sources and destinations",
 "Confirmer": "Confirm",
 "Confirmer le mot de passe": "Confirm password",
@@ -5778,6 +5779,7 @@ export const EN = {
 "■ STOP": "■ STOP",
 "● EN DIRECT": "● LIVE",
 "● REC": "● REC",
+"＋ Nouvelle source…": "+ New source…",
 "＋ Planifier un enregistrement": "＋ Schedule a recording"
 };
 
