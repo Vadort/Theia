@@ -181,6 +181,7 @@ class StorageOut(BaseModel):
                                                                         "vide à un seul nœud")
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
+    archives: int = Field(0, description="parmi ces médias, ceux dont l'original archivé est ici : supprimer le stockage les retire de Theia")
     last_scan: ScanOut | None = None
     # Administrateurs seulement
     host: str | None = None
@@ -273,7 +274,7 @@ def _nodes(rows) -> list[NodeStateOut]:
 
 
 def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = False, rows=None) -> StorageOut:
-    counts = db.execute(select(func.count(), func.count(Asset.missing_since)).where(Asset.storage_id == s.id)).one()
+    counts = db.execute(select(func.count(), func.count(Asset.missing_since), func.count(Asset.archive["kind"].as_string())).where(Asset.storage_id == s.id)).one()
     last = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id).order_by(StorageScan.created_at.desc()).limit(1))
     if rows is None:
         rows = states_by_storage(db, [s.id]).get(s.id, [])
@@ -291,7 +292,7 @@ def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = Fa
                      watch=_watch(db, s, state, last), tags=list(s.tags or []), archived=bool(s.archived), playout=s.is_playout,
                      access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled and problem is None,
                      ingest_problem=problem, nodes=_nodes(rows) if s.enabled else [],
-                     assets=counts[0], missing=counts[1],
+                     assets=counts[0], missing=counts[1], archives=counts[2],
                      last_scan=_scan_out(last), can_manage=admin, can_scan=admin or can_scan)
     if admin:
         out.host, out.share, out.options, out.credentials_set = s.host, s.share, dict(s.options or {}), s.credentials_set

@@ -930,6 +930,9 @@ test('stockages : conséquences annoncées avant suppression (médias retirés d
   assert.match(indexed[0], /^3 médias indexés depuis ce stockage sont retirés de Theia/);
   assert.ok(indexed.some((c) => c.includes('Aucun fichier n’est supprimé sur le serveur SMB/NFS')));
   assert.match(deleteConsequences({ assets: 1 })[0], /^1 média indexé depuis ce stockage est retiré/);
+  const arch = deleteConsequences({ assets: 5, archives: 2 });
+  assert.match(arch[0], /^ATTENTION : ce stockage contient 2 originaux archivés\. .*restaurez-les d’abord\.$/);
+  assert.match(arch[1], /^5 médias indexés/);
   assert.match(deleteConsequences({ assets: 0 })[0], /Aucun média/);
   assert.match(deleteConsequences({ assets: 0, playout: true })[0], /historique des envois/);
 });

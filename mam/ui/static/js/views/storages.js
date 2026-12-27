@@ -170,9 +170,12 @@ export function nodeLines(st) {
   });
 }
 
-/** Conséquences affichées avant de supprimer un stockage (fonction pure, testée). */
+/** Conséquences affichées avant de supprimer un stockage (fonction pure, testée) ; en tête, l'avertissement s'il contient des archives. */
 export function deleteConsequences(st) {
   const out = [];
+  if (st.archives) {
+    out.push(`ATTENTION : ce stockage contient ${plural(st.archives, 'original archivé', 'originaux archivés')}. Une fois le stockage supprimé, « Restaurer » ne pourra plus les faire revenir. Pour les garder dans Theia, restaurez-les d’abord.`);
+  }
   if (st.playout) out.push('Stockage de playout : l’historique des envois « Send to » vers ce stockage est effacé.');
   else if (st.assets) out.push(`${plural(st.assets, 'média indexé depuis ce stockage est retiré', 'médias indexés depuis ce stockage sont retirés')} de Theia (fiches, vignettes, proxys, pivots, métadonnées).`);
   else out.push('Aucun média n’est indexé depuis ce stockage.');
@@ -579,7 +582,7 @@ export async function render({ api, state, params, main, signal }) {
       st.enabled ? null : act('Supprimer', 'delete', async () => {
         const word = await typedConfirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`,
           message: 'La configuration du stockage est effacée. Cette action est irréversible.',
-          consequences: deleteConsequences(st), confirmLabel: 'Supprimer le stockage' });
+          consequences: deleteConsequences(st).map((c, i) => (st.archives && i === 0 ? h('strong', { class: 'field-error' }, c) : c)), confirmLabel: 'Supprimer le stockage' });
         if (!word) return;
         try {
           await api.deleteStorage(st.id, word);
@@ -621,7 +624,7 @@ export async function render({ api, state, params, main, signal }) {
                 : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle'),
               row('Dernier scan', h('span', { class: istate === 'failed' ? 'field-error' : null, role: istate === 'running' ? 'status' : null }, scanSummary(scan),
                 scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : '')),
-              row('Médias', plural(st.assets, 'média indexé', 'médias indexés'), st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : ''),
+              row('Médias', plural(st.assets, 'média indexé', 'médias indexés'), st.archives ? ` · dont ${plural(st.archives, 'archivé')}` : '', st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : ''),
               row('Dossier', h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)))),
             scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
               h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,

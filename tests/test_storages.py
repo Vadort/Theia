@@ -528,6 +528,12 @@ def test_delete_only_disconnected_with_typed_confirmation_removes_indexed_media_
         s.add(Derivative(asset_id=a.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4", storage_key="derivatives/x/proxy.mp4"))
         s.commit()
         aid = a.id
+    seen = lambda: next(x for x in client.get("/storages", headers=h).json()["items"] if x["id"] == sid)  # noqa: E731
+    assert seen()["assets"] == 1 and seen()["archives"] == 0
+    with Session() as s:
+        s.get(Asset, aid).archive = {"kind": "storage", "storage_id": sid, "path": "t.mxf"}
+        s.commit()
+    assert seen()["archives"] == 1                                                       # avertissement avant de supprimer
     r = client.delete(f"/storages/{sid}", headers=h)                                     # sans le mot de confirmation
     assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "confirm"
     assert client.delete(f"/storages/{sid}", headers=h, params={"confirm": "supprimer"}).status_code == 422   # mot exact
