@@ -35,6 +35,9 @@
 #   scripts/swarm.sh db-switchover                 échange les rôles sans perte (ex. retour sur le manager après une panne)
 #   scripts/swarm.sh db-promote                    machine de la base principale perdue : la réplique devient principale
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
+#   scripts/swarm.sh stop-cluster [--yes]          arrête Theia et défait le cluster ; données gardées, secrets
+#                                                  enregistrés avant dans secrets/cluster (à copier en lieu sûr)
+#   scripts/swarm.sh start-cluster [--advertise-addr IP]   recrée le cluster défait par stop-cluster et relance Theia
 #
 # Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes), complétées par
 # deploy/swarm/local.override.env (réglages du cluster écrits par scripts/install.sh --swarm, pour les deux
@@ -518,9 +521,23 @@ cmd_clean() {
   [ "$apply" = 1 ] || log "rien n'a été supprimé : scripts/swarm.sh clean --apply"
 }
 
+DATA_SECRETS=(postgres_password database_url s3_access_key s3_secret_key es_password secret_key)
+refuse_new_data_secrets() {   # base existante, secrets perdus : en inventer d'autres la rendrait illisible
+  local n w missing=""
+  for n in "${DATA_SECRETS[@]}"; do secret_exists "$n" || missing+=" $n"; done
+  [ -n "$missing" ] || return 0
+  for w in "" $(workers); do
+    run_on "$w" "docker volume inspect ${STACK}_pgdata" >/dev/null 2>&1 || continue
+    die "une base existe déjà (volume ${STACK}_pgdata sur ${w:-ce nœud}) et ses secrets manquent :$missing.
+  Cluster défait par stop-cluster : scripts/swarm.sh start-cluster
+  Secrets gardés dans un fichier   : scripts/swarm.sh secrets --from-env FICHIER
+  Repartir de zéro, données perdues : supprimer d'abord les volumes ${STACK}_*"
+  done
+}
 cmd_secrets() {
   local from=""
   [ "${1:-}" = "--from-env" ] && from=${2:?fichier .env}
+  [ -n "$from" ] || refuse_new_data_secrets
   umask 077
   local node_dir_ok=0
   if mkdir -p "$NODE_SECRETS" 2>/dev/null && [ -w "$NODE_SECRETS" ]; then node_dir_ok=1; chmod 700 "$NODE_SECRETS"; fi
@@ -1055,6 +1072,16 @@ cmd_verify() {   # verify [URL…] : la première pour les contrôles généraux
   [ $ok = 1 ] || die "vérification en échec"
 }
 
+# Conteneurs hors de la pile : service de montage (arrêt propre : il démonte les partages), jobs FFmpeg, relevé du GPU.
+EXTRAS_SH='docker ps -q --filter label=com.docker.compose.project=mam --filter label=com.docker.compose.service=mounter | xargs -r docker stop -t 30 >/dev/null
+docker ps -aq --filter label=com.docker.compose.project=mam --filter label=com.docker.compose.service=mounter | xargs -r docker rm -f >/dev/null
+for l in mam.ffmpeg-job mam.gpu-watch; do docker ps -aq --filter label=$l | xargs -r docker rm -f >/dev/null; done'
+cmd_rm() {   # retire la pile et ces conteneurs, sur chaque nœud ; volumes et secrets gardés
+  local w
+  docker stack rm "$STACK"
+  for w in "" $(workers); do run_on "$w" "$EXTRAS_SH" || log "ATTENTION conteneurs annexes non retirés sur ${w:-ce nœud}"; done
+}
+
 cmd_setup_code() {   # code d'installation (/setup) : calculé dans un conteneur api de CE nœud (secret mam_secret_key)
   local cid
   cid=$(docker ps -q --filter "label=com.docker.swarm.service.name=${STACK}_api" --filter status=running | head -n1)
@@ -1087,7 +1114,10 @@ case "${1:-}" in
   db-promote) shift; cmd_db_promote "$@" ;;
   backup) shift; exec scripts/backup.sh "$@" ;;
   restore) shift; exec scripts/restore.sh "$@" ;;
-  rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
-      for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;
+  rm) cmd_rm ;;
+  stop-cluster|start-cluster)
+    # shellcheck source=lib/cluster.sh
+    . scripts/lib/cluster.sh
+    c=$1; shift; "cmd_${c/-/_}" "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac

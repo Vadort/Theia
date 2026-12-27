@@ -17,6 +17,7 @@ MONITORING = ["grafana_admin_password", "es_monitor_password", "pg_monitor_passw
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 case "$1 $2" in
   "secret inspect") [ -f "$FAKE_SECRETS/$3" ]; exit ;;
+  "volume inspect") [ -n "${FAKE_PGDATA:-}" ]; exit ;;
   "secret create") n=${@: -2:1}; [ -f "$FAKE_SECRETS/$n" ] && exit 1; cat > "$FAKE_SECRETS/$n"; exit 0 ;;
 esac
 exit 0
@@ -99,3 +100,15 @@ def test_grafana_password_file_used_without_compose_env(repo):
     assert r.returncode == 0, r.stdout + r.stderr
     assert (secrets / "mam_grafana_admin_password").read_text() == "saisi-par-install"
     assert len((secrets / "mam_postgres_password").read_text()) == 48
+
+
+def test_existing_database_without_its_secrets_is_refused(repo):
+    """Cluster défait puis réinstallation : des secrets aléatoires rendraient la base illisible, rien n'est créé."""
+    root, secrets, env = repo
+    env["FAKE_PGDATA"] = "1"
+    r = run(repo)
+    assert r.returncode != 0 and "start-cluster" in r.stderr and "--from-env" in r.stderr
+    assert not list(secrets.iterdir())
+    for n in DATA:
+        (secrets / f"mam_{n}").write_text("ancien")               # secrets présents : mise à jour ordinaire, acceptée
+    assert run(repo).returncode == 0

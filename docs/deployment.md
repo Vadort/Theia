@@ -201,6 +201,37 @@ scripts/swarm.sh reindex --repair                  # réparer la recherche
 docker service scale mam_api=3                     # plus d'API
 ```
 
+## Arrêter et relancer le cluster
+
+Pour défaire le cluster (machine à libérer, à déplacer ou à réinstaller) sans perdre les données. Sur le manager, Theia en marche :
+
+```bash
+scripts/swarm.sh stop-cluster                      # enregistre les secrets, arrête Theia, défait le cluster
+scripts/swarm.sh start-cluster                     # recrée le cluster et relance Theia, même version, mêmes rôles
+```
+
+- **Médias, bases et images restent** sur chaque machine. Les enregistrements et encodages en cours sont interrompus.
+- Quitter un cluster efface ses secrets. `stop-cluster` les enregistre d'abord dans `secrets/cluster`, **en clair**, lisibles par vous seul.
+  ⚠ **Copier ce dossier en lieu sûr** : sans lui, la base et les mots de passe enregistrés ne se rouvrent plus.
+- Rien n'est arrêté si un secret est illisible, si un worker ne répond pas, ou si d'autres services tournent sur ce cluster.
+- Une commande interrompue se relance : elle reprend où elle en était.
+- Le serveur a changé d'adresse : `scripts/swarm.sh start-cluster --advertise-addr NOUVELLE_IP`. En production, corriger aussi `MAM_HOST_IPS`.
+
+<details>
+<summary>Cluster défait sans <code>stop-cluster</code>, secrets gardés dans un fichier</summary>
+
+Le fichier contient une ligne `VARIABLE=valeur` par secret, avec les noms d'un `.env` Compose (`POSTGRES_PASSWORD`, `MAM_SECRET_KEY`…).
+
+```bash
+docker swarm init --advertise-addr IP_DU_SERVEUR
+scripts/swarm.sh secrets --from-env FICHIER        # AVANT l'installation
+sudo -E scripts/install.sh --https NOM --worker USER@WORKER
+```
+
+Sans ce fichier, `secrets` refuse d'inventer des mots de passe tant qu'une base existe : elle deviendrait illisible.
+
+</details>
+
 ## Mises à jour
 
 ```bash
@@ -441,6 +472,8 @@ Une recherche fausse ne se corrige pas à la main : `scripts/swarm.sh reindex --
 ## Retirer Theia
 
 `scripts/swarm.sh rm` arrête tout et **garde les données**.
+
+Pour défaire aussi le cluster, données gardées : [`stop-cluster`](#arrêter-et-relancer-le-cluster).
 
 Pour tout effacer, sans retour possible, sur chaque nœud : supprimer les volumes `mam_*`, puis `docker swarm leave --force`.
 
