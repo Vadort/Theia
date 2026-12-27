@@ -35,7 +35,11 @@ Tout est vérifié à l'enregistrement : une brique à corriger est entourée de
 **Règles** : un seul déclencheur, au moins une action, 50 briques au plus, et aucun lien vers une brique déjà passée. Une brique
 où arrivent plusieurs liens s'exécute **une seule fois**, quand toutes les branches encore actives y sont arrivées.
 
-**Modifier** un workflow ne change pas les jobs en cours : ils gardent leur version.
+**Mes changements ne sont pas pris en compte ?**
+
+- Un job garde le workflow **tel qu'il était enregistré à son lancement**. Modifier ne change pas les jobs déjà lancés : en lancer un nouveau.
+- **Relancer** un ancien job reprend aussi son ancienne version.
+- Une brique posée sans lien est enregistrée, mais **jamais exécutée** : la relier à la précédente et à la suivante.
 
 ### Gestes utiles
 
@@ -67,7 +71,7 @@ brique affiche les médias qui s'y trouvent et ses 50 derniers passages, avec le
 | En échec | une brique a échoué ; les autres branches sont abandonnées |
 | Abandonné | annulé, ou arrêté par une brique Fin |
 
-- **Relancer** reprend à la brique en échec ; ce qui a réussi n'est pas refait.
+- **Relancer** reprend à la brique en échec, avec la version du workflow au lancement ; ce qui a réussi n'est pas refait.
 - **Annuler** arrête en quelques secondes les traitements en cours et les sous-workflows attendus. Un envoi « Send to » déjà créé ou
   une copie déjà commencée continuent.
 - **Supprimer** : dans les listes **En échec** et **Annulés**, un par un, par sélection ou tous à la fois. Les médias ne sont pas touchés.
