@@ -982,6 +982,14 @@ def test_cancelled_job_stops_its_running_container(media_world, monkeypatch, how
     index(Session, a)
     drain(Session)
     run, calls, killed = one_run(Session), [], threading.Event()
+    # SQLite des tests : une seule connexion pour tous les fils. La lecture du fil de surveillance pouvait défaire
+    # l'annulation en cours d'écriture (en service, chaque fil a sa connexion) : jamais en même temps.
+    alone, look = threading.Lock(), media.MediaRunner._abandoned
+
+    def abandoned(self, *a, **kw):
+        with alone:
+            return look(self, *a, **kw)
+    monkeypatch.setattr(media.MediaRunner, "_abandoned", abandoned)
 
     class Launcher:
         def stopper(self):
@@ -989,9 +997,10 @@ def test_cancelled_job_stops_its_running_container(media_world, monkeypatch, how
 
         def __call__(self, args, timeout, **kw):
             calls.append(args)
-            assert client.post(f"/workflow-runs/{run.id}/cancel", headers=h["alice"]).status_code == 200
-            if how == "supprimé":
-                assert client.delete(f"/workflow-runs/{run.id}", headers=h["alice"]).status_code == 204
+            with alone:
+                assert client.post(f"/workflow-runs/{run.id}/cancel", headers=h["alice"]).status_code == 200
+                if how == "supprimé":
+                    assert client.delete(f"/workflow-runs/{run.id}", headers=h["alice"]).status_code == 204
             assert killed.wait(5), "conteneur jamais arrêté"
             from mam.transcoder.ffmpeg import FFmpegError
             raise FFmpegError("ffmpeg code 137")
