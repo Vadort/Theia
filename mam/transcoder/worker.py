@@ -271,7 +271,7 @@ class Transcoder:
                 if peaks and self._store_waveform(db, asset.id, peaks):
                     return
                 try:
-                    self.queue.enqueue(QUEUE, DerivativeKind.WAVEFORM.value, asset_id)
+                    self.queue.enqueue(QUEUE, DerivativeKind.WAVEFORM.value, asset_id, low=asset.subclip_id is not None)
                 except Exception:
                     log.warning("forme d'onde non demandée (file injoignable) : la réconciliation la relancera",
                                 exc_info=True, extra={"event": "waveform_enqueue_failed", "asset_id": asset_id})

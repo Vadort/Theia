@@ -2,6 +2,7 @@
 
 Clés, pour une file `name` :
 - mam:q:{name}             tâches en attente (LPUSH / BLMOVE côté droit = FIFO)
+- mam:q:{name}:low         tâches de fond en attente (proxys et vignettes des subclips), servies après les autres
 - mam:q:{name}:processing  tâches prises par un worker
 - mam:q:{name}:deadlines   hash tâche -> échéance de visibilité (timestamp)
 - mam:q:{name}:failed      tâches abandonnées après TASK_MAX_RETRIES (JSON avec l'erreur)
@@ -10,10 +11,12 @@ Clés, pour une file `name` :
 Garanties :
 - anti-doublon : une même tâche (type + asset) ne peut être en file ou en cours qu'une fois ;
 - priorité : une tâche prioritaire (proxy en direct) est placée du côté pris en premier par les workers ;
+- tâches de fond : prises quand la file ordinaire est vide, et une fois sur LOW_SHARE sinon (elles avancent toujours) ;
 - tâches longues : le worker repousse l'échéance de visibilité tant qu'il travaille (`touch`) ;
 - au moins une exécution : une tâche dont le worker meurt est reprise par `recover_stale`
   après TASK_VISIBILITY_TIMEOUT. Les traitements doivent donc être idempotents.
 """
+import itertools
 import json
 import logging
 import threading
@@ -30,6 +33,7 @@ from mam.config import get_settings
 log = logging.getLogger("mam.queue")
 OUTAGE_RETRIES = 30     # essais d'une tâche interrompue par la panne d'un service (mam.outage), en plus de TASK_MAX_RETRIES
 PATIENCE_SECONDS = 120  # fin d'une tâche pendant une coupure de Redis : réessayée, sinon le travail fait serait perdu et refait
+LOW_SHARE = 5           # file ordinaire jamais vide : une tâche prise sur 5 est une tâche de fond
 FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
 FAILED_RECENT_SECONDS = 24 * 3600  # page Activité : seuls les échecs de moins de 24 h sont signalés
 
@@ -78,6 +82,22 @@ redis.call('LPUSH', KEYS[1], payload)
 return 1
 """
 
+# KEYS: low, pending | ARGV: type, asset_id, '1' pour déplacer — tâche de fond retrouvée, et passée dans la file ordinaire
+_RAISE_LOW = """
+for _, raw in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  local t = cjson.decode(raw)
+  if t['type'] == ARGV[1] and t['asset_id'] == ARGV[2] then
+    if ARGV[3] == '1' then
+      redis.call('LREM', KEYS[1], 1, raw)
+      t['low'] = nil
+      redis.call('LPUSH', KEYS[2], cjson.encode(t))
+    end
+    return 1
+  end
+end
+return 0
+"""
+
 # KEYS: deadlines, processing. Échéance sans tâche en cours : posée par recover_stale() juste après la fin de la tâche. Rien
 # ne la retirait, et la page Activité annonçait à tort une tâche « sans nouvelles ». reserve() déplace la tâche avant de
 # poser l'échéance : une échéance seule est donc toujours un reste.
@@ -122,6 +142,7 @@ class Task:
     attempts: int
     raw: str
     trace: dict | None = None          # contexte OpenTelemetry de la requête ou tâche d'origine
+    low: bool = False                  # tâche de fond
     waits: int = 0                     # essais interrompus par la panne d'un service (non comptés comme des échecs)
 
     @property
@@ -135,6 +156,7 @@ class TaskQueue:
         self.max_retries = max_retries
         self.visibility_timeout = visibility_timeout
         self.dedup_ttl = dedup_ttl
+        self._turns = itertools.count(1)     # partage entre file ordinaire et tâches de fond (reserve)
         self.outage = threading.Event()      # service en panne constaté par une tâche : les fils attendent (mam.runner)
         # Opérations multi-clés atomiques : un crash ne peut pas laisser un verrou sans tâche.
         self._enqueue = client.register_script(_ENQUEUE)
@@ -142,6 +164,7 @@ class TaskQueue:
         self._fail = client.register_script(_FAIL)
         self._touch = client.register_script(_TOUCH)
         self._drop_orphans = client.register_script(_DROP_ORPHANS)
+        self._raise_low = client.register_script(_RAISE_LOW)
         self._prioritize = client.register_script(_PRIORITIZE)
 
     @staticmethod
@@ -150,38 +173,53 @@ class TaskQueue:
         return base, f"{base}:processing", f"{base}:deadlines", f"{base}:failed"
 
     @staticmethod
+    def _low(name: str) -> str:
+        return f"mam:q:{name}:low"
+
+    @staticmethod
     def _dedup_key(name: str, task_id: str) -> str:
         return f"mam:dedup:{name}:{task_id}"
 
     @staticmethod
-    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None, level: int = 0, waits: int = 0) -> str:
+    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None, level: int = 0, waits: int = 0,
+                low: bool = False) -> str:
         data = {"type": task_type, "asset_id": asset_id, "attempts": attempts}
         if level:
             data["priority"] = level
+        if low:
+            data["low"] = True
         if waits:
             data["waits"] = waits
         if trace_ctx:
             data["trace"] = trace_ctx
         return json.dumps(data, sort_keys=True)
 
-    def enqueue(self, name: str, task_type: str, asset_id: str, priority: bool = False) -> bool:
+    def enqueue(self, name: str, task_type: str, asset_id: str, priority: bool = False, low: bool = False) -> bool:
         """Ajoute la tâche ; renvoie False si elle est déjà en file ou en cours. `priority` : prise avant
-        les tâches déjà en attente (sans dépasser la limite des conteneurs FFmpeg, appliquée par les workers)."""
-        pending = self._keys(name)[0]
+        les tâches déjà en attente (sans dépasser la limite des conteneurs FFmpeg, appliquée par les workers). `low` : tâche de fond,
+        servie après la file ordinaire."""
+        pending = self._low(name) if low else self._keys(name)[0]
         dedup = self._dedup_key(name, f"{task_type}:{asset_id}")
         # Span « producteur » : le contexte joint à la tâche en fait le parent du span « consommateur » du worker,
         # ce qui relie les deux services (graphe des services calculé par Alloy).
         with tracing.producer_span(name, task_type, asset_id) as span:
             added = bool(self._enqueue(keys=[dedup, pending],
-                                       args=[self.dedup_ttl, self._encode(task_type, asset_id, 0, tracing.inject()),
+                                       args=[self.dedup_ttl, self._encode(task_type, asset_id, 0, tracing.inject(), low=low),
                                              "1" if priority else "0"]))
             if span is not None:
                 span.set_attribute("mam.task.enqueued", added)      # False : déjà en file ou en cours (anti-doublon)
             return added
 
     def prioritize(self, name: str, task_type: str, asset_id: str, level: int) -> bool:
-        """Change le niveau de priorité (0 à 3, mam.priority) d'une tâche en attente ; False si elle n'attend pas."""
+        """Change le niveau de priorité (0 à 3, mam.priority) d'une tâche en attente ; False si elle n'attend pas.
+        Une tâche de fond qui reçoit une priorité rejoint la file ordinaire."""
+        if self._promote(name, task_type, asset_id, move=int(level) > 0) and int(level) <= 0:
+            return True
         return bool(self._prioritize(keys=[self._keys(name)[0]], args=[task_type, asset_id, int(level)]))
+
+    def _promote(self, name: str, task_type: str, asset_id: str, move: bool) -> bool:
+        """Tâche de fond en attente ? `move` : passée dans la file ordinaire."""
+        return bool(self._raise_low(keys=[self._low(name), self._keys(name)[0]], args=[task_type, asset_id, "1" if move else "0"]))
 
     def touch(self, task: Task) -> bool:
         """Repousse l'échéance de visibilité d'une tâche en cours (job long : proxy en direct, pivot). Sans
@@ -195,12 +233,21 @@ class TaskQueue:
         pending, processing, deadlines, _ = self._keys(name)
         # BLMOVE est atomique ; une commande bloquante ne peut pas être dans un script Lua.
         # Si le worker meurt avant HSET, recover_stale() pose l'échéance plus tard.
-        raw = self.r.blmove(pending, processing, timeout, "RIGHT", "LEFT")
+        # Tâches de fond : une fois sur LOW_SHARE, et dès que la file ordinaire est vide.
+        low, raw = self._low(name), None
+        for source in (low, pending) if next(self._turns) % LOW_SHARE == 0 else (pending, low):
+            raw = raw or self.r.lmove(source, processing, "RIGHT", "LEFT")
+        raw = raw or self.r.blmove(pending, processing, timeout, "RIGHT", "LEFT")
         if raw is None:
             return None
         self.r.hset(deadlines, raw, time.time() + self.visibility_timeout)
         data = json.loads(raw)
-        return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), data.get("waits") or 0)
+        return self._task(name, raw, data)
+
+    @staticmethod
+    def _task(name: str, raw: str, data: dict) -> Task:
+        return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), bool(data.get("low")),
+                    data.get("waits") or 0)
 
     def _patient(self, call):
         """Redis coupé au moment de noter la fin d'une tâche : nouvel essai toutes les 2 s, PATIENCE_SECONDS au plus."""
@@ -236,10 +283,10 @@ class TaskQueue:
         if outage:
             self.outage.set()
         level = int(json.loads(task.raw).get("priority") or 0)
-        retry = self._encode(task.type, task.asset_id, attempts, task.trace, level, waits) if attempts < self.max_retries else ""
+        retry = self._encode(task.type, task.asset_id, attempts, task.trace, level, waits, task.low) if attempts < self.max_retries else ""
         failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
                                    "error": error[:2000], "failed_at": time.time()})
-        result = self._patient(lambda: self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
+        result = self._patient(lambda: self._fail(keys=[processing, deadlines, self._low(task.queue) if task.low else pending, failed, self._dedup_key(task.queue, task.id)],
                                                   args=[task.raw, retry, failed_entry, FAILED_LIST_MAX, "1" if level else "0"]))
         if result != -1:
             metrics.TASKS.labels(task.queue, task.type, "retry" if result else "abandoned").inc()
@@ -258,7 +305,7 @@ class TaskQueue:
                 continue
             if float(deadline) < now:
                 data = json.loads(raw)
-                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), data.get("waits") or 0)
+                task = self._task(name, raw, data)
                 # Script atomique : un seul processus gagne la reprise.
                 if self.fail(task, "délai de visibilité dépassé (worker arrêté ?)") is not None:
                     recovered += 1
@@ -274,11 +321,11 @@ class TaskQueue:
 
     def waiting(self, name: str) -> int:
         """Nombre de tâches en attente (lecture simple, sans réserver)."""
-        return int(self.r.llen(self._keys(name)[0]))
+        return int(self.r.llen(self._keys(name)[0])) + int(self.r.llen(self._low(name)))
 
     def stats(self, name: str) -> dict[str, int]:
-        pending, processing, _, failed = self._keys(name)
-        return {"pending": self.r.llen(pending), "processing": self.r.llen(processing), "failed": self.r.llen(failed)}
+        _, processing, _, failed = self._keys(name)
+        return {"pending": self.waiting(name), "processing": self.r.llen(processing), "failed": self.r.llen(failed)}
 
     def overview(self, name: str, now: float | None = None) -> dict:
         """État d'une file pour la page Activité : tâches en attente, en cours, abandonnées, en cours dont l'échéance
@@ -289,13 +336,14 @@ class TaskQueue:
         pending, processing, deadlines, failed = self._keys(name)
         pipe = self.r.pipeline()
         pipe.llen(pending)
+        pipe.llen(self._low(name))
         pipe.llen(processing)
         pipe.llen(failed)
         pipe.hvals(deadlines)
         pipe.lrange(failed, 0, FAILED_LIST_MAX - 1)
-        n_pending, n_processing, n_failed, values, entries = pipe.execute()
+        n_pending, n_low, n_processing, n_failed, values, entries = pipe.execute()
         values = [float(d) for d in values]
-        return {"pending": int(n_pending), "processing": int(n_processing), "failed": int(n_failed),
+        return {"pending": int(n_pending) + int(n_low), "processing": int(n_processing), "failed": int(n_failed),
                 "failed_recent": _count_recent(entries, now - FAILED_RECENT_SECONDS),
                 "stale": sum(1 for d in values if d < now),
                 "oldest_processing_seconds": round(max([now - (d - self.visibility_timeout) for d in values] or [0.0]), 1)}

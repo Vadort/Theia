@@ -56,11 +56,11 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
     subclips.enqueue(queue, subclips.backfill(db))
 
     # 2. Dérivés bloqués en attente ou en cours.
-    rows = db.execute(select(Derivative.asset_id, Derivative.kind, Derivative.priority).where(
+    rows = db.execute(select(Derivative.asset_id, Derivative.kind, Derivative.priority, Asset.subclip_id).join(Asset, Asset.id == Derivative.asset_id).where(
         Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),
         Derivative.removed_at.is_(None), Derivative.updated_at < cutoff).limit(BATCH))
-    for asset_id, kind, level in rows:
-        added = queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id))
+    for asset_id, kind, level, clip in rows:
+        added = queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id), low=clip is not None)      # subclip : tâche de fond
         report.derive += added
         if added and level:
             queue.prioritize(DERIVE_QUEUE, kind.value, str(asset_id), level)
@@ -69,20 +69,20 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
     detected = Asset.media_metadata["detected_kind"].as_string()
     for media_kind, kinds in EXPECTED_DERIVATIVES.items():
         for kind in kinds:
-            missing = select(Asset.id).where(
+            missing = select(Asset.id, Asset.subclip_id).where(
                 Asset.status == AssetStatus.INDEXED, detected == media_kind, Asset.updated_at < cutoff,
                 ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == kind)), ~subclips.waits_for_parent(),
             ).limit(BATCH)
-            for asset_id in db.scalars(missing):
-                report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id))
+            for asset_id, clip in db.execute(missing):
+                report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id), low=clip is not None)
 
     # 4. Forme d'onde absente d'une vidéo dont le proxy est prêt (médias antérieurs à la forme d'onde, tâche perdue).
     proxy_ready = exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == DerivativeKind.PROXY,
                                       Derivative.status == DerivativeStatus.READY, Derivative.updated_at < cutoff))
     no_waveform = ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == DerivativeKind.WAVEFORM))
-    for asset_id in db.scalars(select(Asset.id).where(Asset.status == AssetStatus.INDEXED, detected == "video",
-                                                      proxy_ready, no_waveform).limit(BATCH)):
-        report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, DerivativeKind.WAVEFORM.value, str(asset_id))
+    for asset_id, clip in db.execute(select(Asset.id, Asset.subclip_id).where(
+            Asset.status == AssetStatus.INDEXED, detected == "video", proxy_ready, no_waveform).limit(BATCH)):
+        report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, DerivativeKind.WAVEFORM.value, str(asset_id), low=clip is not None)
 
     if report.total:
         log.warning("rattrapage : tâches bloquées ou perdues remises en file (traitement repris automatiquement)", extra={

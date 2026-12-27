@@ -133,3 +133,32 @@ def test_deadline_left_without_a_task_is_dropped(q, monkeypatch):
     assert q.overview("derive")["stale"] == 1
     assert q.recover_stale("derive") == 0
     assert q.overview("derive")["stale"] == 0 and q.r.hlen("mam:q:derive:deadlines") == 1      # la vraie tâche reste
+
+
+def test_background_tasks_wait_but_always_progress(q):
+    """Subclips en nombre : le média déposé passe devant, sans arrêter les tâches de fond (une sur LOW_SHARE)."""
+    for i in range(20):
+        q.enqueue("derive", "proxy", f"clip{i}", low=True)
+    assert not q.enqueue("derive", "proxy", "clip3")                    # anti-doublon commun aux deux files
+    for i in range(8):
+        q.enqueue("derive", "proxy", f"media{i}")
+    assert q.waiting("derive") == q.stats("derive")["pending"] == q.overview("derive")["pending"] == 28
+    order = [q.reserve("derive", 0.01).asset_id for _ in range(28)]
+    assert order[:10] == ["media0", "media1", "media2", "media3", "clip0", "media4", "media5", "media6", "media7", "clip1"]
+    assert order[10:] == [f"clip{i}" for i in range(2, 20)]
+
+
+def test_background_task_retry_and_priority(q):
+    for a in ("c1", "c2", "c3"):
+        q.enqueue("derive", "proxy", a, low=True)
+    q.enqueue("derive", "proxy", "media")
+    assert q.prioritize("derive", "proxy", "c3", 0)                     # sans priorité : reste une tâche de fond
+    assert q.prioritize("derive", "proxy", "c2", 3)                     # priorité demandée : devant le média déposé
+    assert q.reserve("derive", 0.01).asset_id == "c2"
+    assert q.reserve("derive", 0.01).asset_id == "media"
+    task = q.reserve("derive", 0.01)
+    assert task.asset_id == "c1" and task.low and q.fail(task, "panne") is True
+    q.enqueue("derive", "proxy", "media2")
+    assert q.reserve("derive", 0.01).asset_id == "media2"               # le nouvel essai reste une tâche de fond
+    assert {q.reserve("derive", 0.01).asset_id for _ in range(2)} == {"c1", "c3"}
+    assert q.reserve("derive", 0.01) is None

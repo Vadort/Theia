@@ -111,11 +111,13 @@ def waiting_children(db: Session, parent: Asset) -> list:
 
 
 def enqueue(queue, asset_ids) -> None:
-    """Proxy et vignette des enfants (la forme d'onde suit le proxy). File injoignable : la réconciliation les demandera."""
+    """Proxy et vignette des enfants (la forme d'onde suit le proxy), en tâches de fond : un subclip se lit déjà dans
+    son média d'origine, et ils sont nombreux. Mêlés aux médias déposés, ils retardaient leur proxy de 2 h 30 (test de charge
+    du 27/12/2026). File injoignable : la réconciliation les demandera."""
     for asset_id in asset_ids:
         for kind in ("thumbnail", "proxy"):
             try:
-                queue.enqueue("derive", kind, str(asset_id))
+                queue.enqueue("derive", kind, str(asset_id), low=True)
             except Exception:
                 log.warning("proxy ou vignette d'un subclip non demandés (file injoignable) : la réconciliation les relancera",
                             exc_info=True, extra={"event": "subclip_enqueue_failed", "asset_id": str(asset_id)})

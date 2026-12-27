@@ -274,10 +274,11 @@ class StateCollector:
             pipe.llen(f"{base}:processing")
             pipe.llen(f"{base}:failed")
             pipe.hvals(f"{base}:deadlines")
+            pipe.llen(f"{base}:low")
         res = pipe.execute()
         for i, q in enumerate(QUEUES):
-            pending, processing, failed, deadlines = res[4 * i:4 * i + 4]
-            tasks.add_metric([q, "pending"], pending)
+            pending, processing, failed, deadlines, low = res[5 * i:5 * i + 5]
+            tasks.add_metric([q, "pending"], pending + low)
             tasks.add_metric([q, "processing"], processing)
             tasks.add_metric([q, "failed"], failed)
             values = [float(d) for d in deadlines]

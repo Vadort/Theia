@@ -84,6 +84,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
 - **Stockage SMB / NFS** : **storage-mounter** tient le montage, **indexer** repère le fichier et attend la fin de la copie. L'original reste sur place.
 - **Direct SRT ou RTMP** : **ingest** enregistre, avec un proxy lisible pendant la réception, puis crée le média.
 - **Subclip** : un média sans copie de l'original. Son proxy est découpé dans celui du média d'origine, attendu s'il n'est pas prêt.
+  Proxy et vignette des subclips sont des tâches de fond : les médias déposés passent avant, une tâche sur cinq leur reste réservée.
 
 **Les sorties**
 
