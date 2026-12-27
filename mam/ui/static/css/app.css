@@ -663,12 +663,6 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .tree button.drop-hover .icon, .drag-active [data-drop].drop-hover .icon { color: inherit; }
 
 /* --- Ingest ------------------------------------------------------------------------------------ */
-.ingest-sources { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
-.ingest-source h3 { margin: 0; font-size: 1.05rem; }
-.ingest-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .5rem; }
-.ingest-source > .field, .ingest-source dl.meta { margin-top: .5rem; }
-.ingest-source .actions { margin-top: .75rem; padding-top: .65rem; border-top: 1px solid var(--border); }
-.ingest-source input[readonly] { width: 100%; }
 .ingest-form h2 { margin-top: 0; }
 /* « Regarder en direct » : contour et triangle rouges, plein seulement quand le lecteur est ouvert. */
 .btn-watch { border-color: color-mix(in srgb, var(--live) 55%, var(--border-strong)); background: transparent; }
@@ -909,11 +903,26 @@ main:has(.mini-player) { padding-bottom: 22rem; }
 .format-info p { margin: .2rem 0; }
 details.advanced { margin-bottom: .6rem; }
 details.advanced > summary { cursor: pointer; font-weight: 500; padding: .3rem 0; }
-.proto-chip { font-size: .78rem; font-weight: 600; letter-spacing: .03em; padding: .1rem .5rem; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--muted); }
-.index-block { margin-top: .7rem; padding: .6rem .75rem; border-radius: var(--radius); background: var(--surface-2); }
-.index-block progress, .limit progress { width: 100%; height: .5rem; }
-.space { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-.space meter { width: 8rem; height: .6rem; }
+/* Stockage : liste à gauche, stockage choisi à droite. */
+.sto-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+.sto-list { list-style: none; margin: 0; padding: 0; border-right: 1px solid var(--border); }
+.sto-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; width: 100%; padding: .75rem .9rem; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.sto-item:hover { background: var(--surface-2); } .sto-item.is-on { background: var(--primary-soft); } .sto-item:focus-visible { outline-offset: -2px; }
+.sto-item-head, .sto-space-text, .sto-part-head, .sto-head { display: flex; justify-content: space-between; align-items: center; gap: .4rem .8rem; } .sto-item .help { margin: 0; }
+.sto-item-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sto-state { flex: none; font-size: .8rem; color: var(--muted); } .sto-state::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: .4rem; border-radius: 50%; background: var(--faint); }
+.sto-state.is-mounted::before { background: var(--ok); } .sto-state.is-unmounted::before { background: var(--info); } .sto-state.is-error, .sto-state.is-offline { color: var(--err); } .sto-state.is-error::before, .sto-state.is-offline::before { background: var(--err); }
+.sto-space { margin: 0; font-size: .88rem; font-variant-numeric: tabular-nums; } .sto-space .help { margin: 0; font-size: .8rem; }
+.sto-bar { height: 6px; margin-top: .35rem; border-radius: 3px; background: var(--surface-3); overflow: hidden; } .sto-bar > i { display: block; height: 100%; border-radius: 3px; background: var(--primary); }
+.sto-bar > i.is-warn { background: var(--warn); } .sto-bar > i.is-full { background: var(--err); }
+.sto-detail { min-width: 0; padding: 1rem 1.2rem 1.2rem; } .sto-head { align-items: flex-start; flex-wrap: wrap; margin-bottom: .8rem; } .sto-head h2 { margin: 0 0 .3rem; } .sto-tags { margin: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+.sto-actions { display: flex; flex-wrap: wrap; gap: .4rem; } .sto-part .sto-actions { margin-top: .75rem; }
+.sto-count { margin: .9rem 0 .5rem; }
+.sto-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 2rem; } .sto-part { margin-top: 1.2rem; } .sto-part-head { margin-bottom: .5rem; } .sto-part-head h3 { margin: 0; font-size: .95rem; }
+.sto-part progress { width: 100%; height: .5rem; }
+.sto-meta { display: grid; grid-template-columns: 7.4rem minmax(0, 1fr); gap: .4rem .8rem; margin: 0; font-size: .85rem; } .sto-meta dt { color: var(--muted); font-weight: 400; } .sto-meta dd { margin: 0; overflow-wrap: anywhere; } .sto-meta .help { margin: 0; } .sto-meta .mono { font-size: .8rem; }
+@media (max-width: 1100px) { .sto-layout { grid-template-columns: 240px minmax(0, 1fr); } .sto-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .sto-layout { grid-template-columns: minmax(0, 1fr); } .sto-list { border-right: 0; } }
 .live-stats { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; margin: .3rem 0 .4rem; }
 .live-stats dt { color: var(--muted); font-size: .8rem; }
 .live-stats dd { margin: 0; font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }

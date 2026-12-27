@@ -1855,3 +1855,16 @@ test('flux en direct : débit récent, courbe et image à rafraîchir', async ()
   assert.equal(thumbSegment(rec, { at: 0, index: 2 }, REFRESH_MS), 3);
   assert.equal(thumbSegment(rec, { at: 0, index: 3 }, REFRESH_MS), -1);                 // même segment
 });
+
+test('stockage : espace occupé et stockage affiché', async () => {
+  const { spaceUse, pickStorage } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.equal(spaceUse({ total_bytes: null, free_bytes: null }), null);
+  assert.deepEqual(spaceUse({ total_bytes: 100, free_bytes: 60 }), { percent: 40, level: 'ok' });
+  assert.deepEqual(spaceUse({ total_bytes: 100, free_bytes: 20 }), { percent: 80, level: 'warn' });
+  assert.deepEqual(spaceUse({ total_bytes: 100, free_bytes: 0 }), { percent: 100, level: 'full' });
+  const a = { id: 'a', enabled: true, state: 'mounted' }, b = { id: 'b', enabled: true, state: 'error' }, off = { id: 'c', enabled: false, state: 'error' };
+  assert.equal(pickStorage([a, b], 'a'), a);
+  assert.equal(pickStorage([a, b], 'supprimé'), b);       // d'abord celui à regarder
+  assert.equal(pickStorage([a, off], null), a);           // déconnecté volontairement : pas une erreur
+  assert.equal(pickStorage([], null), null);
+});

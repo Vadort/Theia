@@ -914,7 +914,7 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await fill('#sto-host', 'nas.local');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("Stockage « NAS rédaction » créé")', 'stockage créé');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Connecté")', 'connecté', 20000);
+  await waitFor('[...document.querySelectorAll(".storage-card .badge")].some(b => b.textContent === "Connecté")', 'connecté', 20000);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'mot de passe présent dans la page');
   assert((await text()).includes('mot de passe enregistré (masqué)') && (await text()).includes('//nas.local/videos'), 'état des identifiants et emplacement');
   await click('Tester la connexion');
@@ -937,10 +937,10 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await waitFor('document.querySelector("main").innerText.includes("Stockage « NAS rédaction » enregistré")', 'stockage modifié');
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Mettre en pause l’indexation automatique")', 'pause proposée (indexation automatique)', 15000);
   await click('Mettre en pause l’indexation automatique');
-  await waitFor('[...document.querySelectorAll(".index-block .badge")].some(b => b.textContent === "En pause") && [...document.querySelectorAll("button")].some(b => b.textContent === "Reprendre l’indexation")', 'indexation en pause', 15000);
+  await waitFor('[...document.querySelectorAll(".index-part .badge")].some(b => b.textContent === "En pause") && [...document.querySelectorAll("button")].some(b => b.textContent === "Reprendre l’indexation")', 'indexation en pause', 15000);
   await shot('15c2-stockage-pause');
   await click('Reprendre l’indexation');
-  await waitFor('[...document.querySelectorAll(".index-block .badge")].some(b => b.textContent === "Terminée") && document.querySelector("main").innerText.includes("automatique toutes les 60 min")', 'indexation reprise', 30000);
+  await waitFor('[...document.querySelectorAll(".index-part .badge")].some(b => b.textContent === "Terminée") && document.querySelector("main").innerText.includes("automatique toutes les 60 min")', 'indexation reprise', 30000);
   // Surveillance (watch folder) : activation (scan initial), état affiché, puis désactivation
   assert(await js('[...document.querySelectorAll(".watch-block .badge")].some(b => b.textContent === "Désactivée")'), 'surveillance désactivée par défaut');
   await click('Activer la surveillance');
@@ -1032,7 +1032,7 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await shot('18a-stockage-playout-formulaire');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("Stockage « Playout A » créé")', 'stockage de playout créé');
-  const card = '[...document.querySelectorAll(".storage-card")].find(c => c.querySelector("h3").textContent === "Playout A")';
+  const card = '[...document.querySelectorAll(".storage-card")].find(c => c.querySelector("h2").textContent === "Playout A")';
   await waitFor(`(c => c && c.innerText.includes("Playout · ply") && c.innerText.includes("Destination « Send to »") && [...c.querySelectorAll(".badge")].some(b => b.textContent === "Connecté"))(${card})`, 'carte du stockage de playout', 20000);
   assert(await js(`(c => !c.querySelector(".watch-block") && ![...c.querySelectorAll("button")].some(b => /Indexer|surveillance/.test(b.textContent)))(${card})`), 'ni indexation ni surveillance proposées');
   await shot('18b-stockage-playout');
@@ -1299,9 +1299,13 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   assert(kept.includes('demo plateau.mxf'), `fichier livré conservé sur le playout : ${kept}`);
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
-  await waitFor(`${card}`, 'carte Playout A');
-  assert(await js(`!(${card}).querySelector('[data-key^="delete-"]') && (${card}).innerText.includes("déconnectez-le d’abord")`), 'suppression proposée sur un stockage connecté');
-  await js(`(${card}).querySelector('[data-key^="toggle-"]').click(); true`);
+  await waitFor('[...document.querySelectorAll(".sto-item")].some(b => b.innerText.includes("Playout A"))', 'Playout A dans la liste');
+  await js('[...document.querySelectorAll(".sto-item")].find(b => b.innerText.includes("Playout A")).click(); true');
+  await waitFor(`${card}`, 'détail de Playout A');
+  assert(await js(`!(${card}).querySelector('[data-key^="delete-"]')`), 'suppression proposée sur un stockage connecté');
+  await js(`(${card}).querySelector('[data-key^="menu-"]').click(); true`);
+  await waitFor('[...document.querySelectorAll("[role=menuitem]")].some(b => b.textContent.includes("Déconnecter…"))', 'menu du stockage');
+  await js('[...document.querySelectorAll("[role=menuitem]")].find(b => b.textContent.includes("Déconnecter…")).click(); true');
   await waitFor('document.querySelector("dialog")?.innerText.includes("pourra être supprimé")', 'confirmation de déconnexion');
   await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Déconnecter").click(); true');
   await waitFor(`(${card})?.querySelector('[data-key^="delete-"]')`, 'bouton Supprimer après déconnexion', 15000);
@@ -1315,7 +1319,7 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   assert(!(await js(`${delBtn}.disabled`)), 'bouton inactif avec le mot exact');
   await shot('18f-stockage-suppression-confirmee');
   await js(`${delBtn}.click(); true`);
-  await waitFor('document.querySelector("main").innerText.includes("Stockage « Playout A » supprimé") && ![...document.querySelectorAll(".storage-card h3")].some(h => h.textContent === "Playout A")', 'stockage supprimé', 15000);
+  await waitFor('document.querySelector("main").innerText.includes("Stockage « Playout A » supprimé") && ![...document.querySelectorAll(".sto-item strong")].some(h => h.textContent === "Playout A")', 'stockage supprimé', 15000);
   // 5. Destination inconnue (ou non ply) : refusée par le serveur
   const denied = await js(`fetch('/assets/${aid}/sends', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: JSON.stringify({storage_id: '00000000-0000-0000-0000-000000000000'})}).then(r => r.status)`);
   assert(denied === 422, `destination inconnue : ${denied}`);

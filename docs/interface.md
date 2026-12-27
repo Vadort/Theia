@@ -202,7 +202,10 @@ Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt-et-rtmp).
 - **Ajouter un stockage** SMB ou NFS en trois étapes, avec **Tester la connexion** avant d'enregistrer. Le mot de passe
   n'est jamais réaffiché.
 - **Médias déjà archivés** : les médias trouvés arrivent comme archivés ([migration](ingest.md#reprendre-une-archive-existante)).
-- Pour chaque stockage : état de la connexion, espace, dossier de la médiathèque, médias indexés et absents.
+- **À gauche**, la liste : état de la connexion, espace libre (barre jaune dès 80 % occupés, rouge dès 90 %), médias indexés.
+- **À droite**, le stockage choisi : emplacement, compte, version, droits constatés, état par nœud, indexation, surveillance.
+- **Tester la connexion**, **Modifier** et **Parcourir** sont en haut du détail ; **Déconnecter** est dans le menu **⋯**.
+  **Supprimer** n'est possible qu'une fois le stockage déconnecté.
 - **Indexation** : une seule action principale selon l'état (indexer, mettre en pause, reprendre, relancer). Une pause garde
   les médias déjà trouvés.
 

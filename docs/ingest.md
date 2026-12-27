@@ -338,7 +338,7 @@ L'indexation lit chaque fichier en entier pour en faire le proxy : sur une archi
 ### Droits, mots de passe et montage
 
 - **Droits constatés** : Theia essaie réellement la lecture et l'écriture à chaque montage, puis toutes les heures. Le résultat
-  est affiché sur la carte du stockage.
+  est affiché dans le détail du stockage.
 - **Lecture seule par défaut.** Le montage utilise `nosuid,nodev,noexec`.
 - **Mot de passe SMB** : transmis directement au service de montage, qui le garde dans son volume privé. Il n'est ni en base, ni
   dans les sauvegardes, ni dans les journaux. Changer de serveur demande de le ressaisir.
@@ -356,7 +356,7 @@ pas un stockage de playout. Le fichier est écrit sous un nom caché, puis renom
 Avec `scripts/install.sh --swarm --worker USER@HÔTE` (4 workers au plus), un service de montage tourne sur chaque nœud. Ajouter,
 modifier ou supprimer un stockage dans l'interface l'applique partout ; un nœud éteint se remet à jour seul.
 
-La carte du stockage affiche une ligne **Par nœud**. L'état global est celui du manager. Un échec sur un seul worker empêche ce
+Le détail du stockage affiche une ligne **Par nœud**. L'état global est celui du manager. Un échec sur un seul worker empêche ce
 qui en dépend là-bas : l'ingest sur le nœud d'ingest, les proxys et envois sur ce worker. La cause habituelle est un export
 NFS ou un pare-feu limité à l'adresse du manager.
 

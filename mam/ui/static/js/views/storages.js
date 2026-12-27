@@ -1,9 +1,9 @@
-// Stockage : partages SMB et exports NFS (administrateurs). Liste des stockages (protocole, connexion,
-// emplacement, espace, indexation avec progression), parcours guidé « Ajouter un stockage » en trois étapes
+// Stockage : partages SMB et exports NFS (administrateurs). Liste à gauche (connexion, espace), stockage choisi à droite
+// (connexion, droits, nœuds, indexation avec progression, surveillance), parcours guidé « Ajouter un stockage » en trois étapes
 // (type, connexion avec test avant d'enregistrer, utilisation), indexation lancée / mise en pause / reprise,
 // parcours des fichiers, surveillance (watch folder) activable par stockage avec son état. Le mot de passe SMB
 // n'est jamais réaffiché. L'API revérifie tout.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, menuAnchor, openContextMenu, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { icon } from '../icons.js';
@@ -82,6 +82,18 @@ export function watchDetails(st) {
   if (w.pending_files) out.push(`${plural(w.pending_files, 'fichier en attente', 'fichiers en attente')} de fin de copie (indexé${w.pending_files > 1 ? 's' : ''} dès que taille et date ne changent plus)`);
   if (w.unreadable?.length) out.push(`${plural(w.unreadable.length, 'fichier illisible', 'fichiers illisibles')} (droits du partage ou verrou d’écriture)`);
   return out;
+}
+
+/** Part occupée d'un stockage : { percent, level } (level : ok, warn dès 80 %, full dès 90 %), ou null si l'espace est inconnu. */
+export function spaceUse(st) {
+  if (!st.total_bytes || st.free_bytes === null || st.free_bytes === undefined) return null;
+  const percent = Math.min(100, Math.max(0, Math.round((1 - st.free_bytes / st.total_bytes) * 100)));
+  return { percent, level: percent >= 90 ? 'full' : percent >= 80 ? 'warn' : 'ok' };
+}
+
+/** Stockage affiché : celui choisi s'il existe encore, sinon le premier en erreur, sinon le premier. */
+export function pickStorage(items, id) {
+  return items.find((s) => s.id === id) || items.find((s) => ['error', 'offline'].includes(connectionState(s))) || items[0] || null;
 }
 
 /** Résumé lisible d'un scan. */
@@ -199,6 +211,8 @@ export async function render({ api, state, params, main, signal }) {
   let timer = null;
   let focusKey = null;
   let formOpen = false;
+  let selected = params.browse || sessionStorage.getItem('mam.storage.selected');
+  let shown = null;              // dernière réponse de l'API
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const sortedFolders = () => [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const closeForm = (focus = 'new-storage') => { formOpen = false; replace(formHost); document.getElementById(focus)?.focus(); };
@@ -417,6 +431,7 @@ export async function render({ api, state, params, main, signal }) {
         const text = creating ? `Stockage « ${saved.name} » créé : connexion en cours (quelques secondes).` : `Stockage « ${saved.name} » enregistré.`;
         formMessage(msg, 'ok', text);
         announce(text);
+        selected = saved.id;
         focusKey = `browse-${saved.id}`;
         await load({ quiet: true });
       } catch (err) {
@@ -489,6 +504,17 @@ export async function render({ api, state, params, main, signal }) {
     formMessage(msg, r.ok ? 'ok' : 'error', `« ${st.name} » : ${testResultText(r)}`);
   }, `test-${st.id}`);
 
+  const row = (label, ...value) => [h('dt', {}, label), h('dd', {}, ...value)];
+  const spaceBar = (st) => {
+    const use = spaceUse(st);
+    if (!use) return h('p', { class: 'help sto-space' }, 'Espace inconnu');
+    const fill = h('i', { class: `is-${use.level}` });
+    fill.style.width = `${use.percent}%`;
+    return h('div', { class: 'sto-space' }, h('div', { class: 'sto-space-text' }, h('span', {}, h('strong', {}, formatBytes(st.free_bytes)), ' libres'),
+      h('span', { class: 'help' }, `sur ${formatBytes(st.total_bytes)}`)),
+    h('div', { class: 'sto-bar', role: 'meter', 'aria-label': 'Espace utilisé', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(use.percent), title: `${use.percent} % utilisés` }, fill));
+  };
+
   // --- Surveillance (watch folder) ----------------------------------------------------------------------
   const watchBlock = (st) => {
     const w = st.watch || { state: st.watch_enabled ? 'active' : 'off', label: '' };
@@ -502,95 +528,107 @@ export async function render({ api, state, params, main, signal }) {
         announce(text);
       }, `watch-${st.id}`) }, on ? 'Désactiver la surveillance' : 'Activer la surveillance') : null;
     const details = watchDetails(st);
-    return h('div', { class: 'index-block watch-block' },
-      h('div', { class: 'ingest-head' }, h('strong', {}, 'Surveillance (watch folder)'), badge(WATCH_STATES, w.state),
-        on && w.label && w.state !== 'active' ? h('span', { class: 'help' }, w.label) : null),
+    return h('section', { class: 'sto-part watch-block', 'aria-labelledby': 'h-sto-watch' },
+      h('div', { class: 'sto-part-head' }, h('h3', { id: 'h-sto-watch' }, 'Surveillance (watch folder)')),
+      h('dl', { class: 'sto-meta' },
+        row('État', [badge(WATCH_STATES, w.state), on && w.label && w.state !== 'active' ? h('span', { class: 'help' }, ` ${w.label}`) : null]),
+        on ? row('Fréquence', details.join(' · ')) : null,
+        on && w.next_scan_at && w.state === 'active' ? row('Prochain scan', `vers ${formatDate(w.next_scan_at)}`) : null,
+        on && w.since ? row('Active depuis', `le ${formatDate(w.since)}`) : null),
       w.message ? h('p', { class: w.state === 'interrupted' ? 'field-error' : 'help' }, w.message) : null,
-      on ? h('p', { class: 'help' }, details.join(' · '),
-        w.next_scan_at && w.state === 'active' ? ` · prochain scan vers ${formatDate(w.next_scan_at)}` : '',
-        w.since ? ` · active depuis le ${formatDate(w.since)}` : '')
-        : h('p', { class: 'help' }, 'Activez-la pour indexer automatiquement les nouveaux médias et les fichiers modifiés.'),
       w.unreadable?.length ? h('details', {}, h('summary', {}, 'Fichiers que le partage refuse de lire'),
         h('ul', {}, w.unreadable.map((x) => h('li', { class: 'mono' }, x)))) : null,
-      toggle ? h('div', { class: 'actions' }, toggle) : null);
+      toggle ? h('div', { class: 'sto-actions' }, toggle) : null);
   };
 
   // --- Liste -------------------------------------------------------------------------------------------
+  const choose = (id) => { selected = id; sessionStorage.setItem('mam.storage.selected', id); draw(); };
+  const listItem = (st, on) => {
+    const cstate = connectionState(st);
+    return h('li', {}, h('button', { type: 'button', class: `sto-item${on ? ' is-on' : ''}`, 'data-key': `pick-${st.id}`, 'data-pick': st.id, 'aria-current': on ? 'true' : null, onclick: () => choose(st.id) },
+      h('span', { class: 'sto-item-head' }, h('strong', {}, st.name), h('span', { class: `sto-state is-${cstate}` }, STORAGE_STATES[cstate]?.[0] || cstate)),
+      spaceBar(st),
+      h('span', { class: 'help' }, [PROTOCOLS[st.protocol]?.label || st.protocol, st.playout ? 'Playout · ply' : plural(st.assets, 'média'), st.archived ? 'déjà archivé' : null,
+        st.missing ? `${st.missing} absent${st.missing > 1 ? 's' : ''}` : null].filter(Boolean).join(' · '))));
+  };
   const card = (st) => {
     const act = (label, key, fn, cls = 'btn btn-small') => h('button', { type: 'button', class: cls, 'data-key': `${key}-${st.id}`, id: key === 'edit' ? `edit-${st.id}` : null, onclick: fn }, label);
     const scan = st.last_scan;
     const istate = indexState(st);
     const cstate = connectionState(st);
-    const space = st.total_bytes ? h('div', { class: 'space' },
-      h('meter', { min: '0', max: String(st.total_bytes), value: String(st.total_bytes - st.free_bytes), low: String(st.total_bytes * 0.8),
-        high: String(st.total_bytes * 0.9), optimum: '0', 'aria-label': 'Espace utilisé' }),
-      ` ${formatBytes(st.free_bytes)} libres sur ${formatBytes(st.total_bytes)}`) : '—';
-    return h('li', { class: 'card ingest-source storage-card', 'data-storage': st.id },
-      h('div', { class: 'ingest-head' }, h('h3', {}, st.name), h('span', { class: 'proto-chip' }, PROTOCOLS[st.protocol]?.label || st.protocol),
-        badge(STORAGE_STATES, cstate), st.playout ? h('span', { class: 'badge badge-plain badge-ply', title: 'Étiquette ply : stockage de playout' }, 'Playout · ply') : null,
-        st.archived ? h('span', { class: 'badge badge-plain', title: 'Les médias trouvés ici apparaissent comme archivés' }, 'Déjà archivé') : null,
-        h('span', { class: 'help' }, st.read_only ? 'Lecture seule' : 'Lecture et écriture')),
+    const toggleStorage = async (btn) => {
+      if (st.enabled) {
+        const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur Theia.',
+          consequences: [`Les ${plural(st.assets, 'média indexé', 'médias indexés')} restent dans la médiathèque, mais leurs originaux deviennent inaccessibles (aperçus conservés).`,
+            'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.', 'Une fois déconnecté, le stockage pourra être supprimé.'],
+          confirmLabel: 'Déconnecter' });
+        if (!ok) return;
+      }
+      await run(btn, 'Patientez…', async () => {
+        await api.updateStorage(st.id, { enabled: !st.enabled });
+        formMessage(msg, 'ok', st.enabled ? `« ${st.name} » déconnecté.` : `« ${st.name} » sera connecté dans quelques secondes.`);
+      }, `${st.enabled ? 'toggle' : 'menu'}-${st.id}`);
+    };
+    const connected = st.enabled;
+    const commands = st.can_manage ? h('div', { class: 'sto-actions' },
+      connected ? null : act('Connecter', 'toggle', (e) => toggleStorage(e.currentTarget), 'btn btn-small btn-primary requires-online'),
+      act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),
+      act('Modifier', 'edit', () => openForm(st)),
+      act('Parcourir', 'browse', () => browser(st, '')),
+      // Suppression : seulement une fois déconnecté, et après saisie du mot « Supprimer » (revérifié par l'API).
+      st.enabled ? null : act('Supprimer', 'delete', async () => {
+        const word = await typedConfirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`,
+          message: 'La configuration du stockage est effacée. Cette action est irréversible.',
+          consequences: deleteConsequences(st), confirmLabel: 'Supprimer le stockage' });
+        if (!word) return;
+        try {
+          await api.deleteStorage(st.id, word);
+          formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`);
+          announce(`Stockage ${st.name} supprimé.`);
+        } catch (err) { formMessage(msg, 'error', `Suppression impossible : ${err.message}`); }
+        await load({ quiet: true });
+      }, 'btn btn-small btn-danger requires-online'),
+      connected ? h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'data-key': `menu-${st.id}`, 'aria-haspopup': 'menu', title: 'Autres actions', 'aria-label': `Autres actions pour « ${st.name} »`,
+        onclick: (e) => { const b = e.currentTarget; openContextMenu({ ...menuAnchor(b), label: `Actions pour « ${st.name} »`, returnFocus: b, items: [
+          { label: 'Déconnecter…', action: () => toggleStorage(b) },
+          { label: 'Supprimer…', danger: true, disabled: true, hint: 'Déconnectez d’abord ce stockage.', action: () => {} }] }); } }, '⋯') : null) : null;
+    const smbAccount = st.protocol === 'smb' && st.options?.username;
+    return h('section', { class: 'storage-card sto-detail', 'data-storage': st.id, 'aria-labelledby': 'h-sto-detail' },
+      h('div', { class: 'sto-head' }, h('div', {}, h('h2', { id: 'h-sto-detail' }, st.name), h('p', { class: 'sto-tags' }, badge(STORAGE_STATES, cstate),
+        st.playout ? h('span', { class: 'badge badge-plain badge-ply', title: 'Étiquette ply : stockage de playout' }, 'Playout · ply') : null,
+        st.archived ? h('span', { class: 'badge badge-plain', title: 'Les médias trouvés ici apparaissent comme archivés' }, 'Déjà archivé') : null)), commands),
       st.enabled && st.state_message ? h('p', { class: st.state === 'error' || st.state === 'offline' ? 'field-error' : 'help', role: st.state === 'error' ? 'alert' : null }, st.state_message) : null,
-      h('dl', { class: 'meta' },
-        h('dt', {}, 'Emplacement'), h('dd', { class: 'mono' }, storageAddress(st.protocol, st.host, st.share)),
-        h('dt', {}, 'Accès'), h('dd', {}, st.protocol === 'smb' ? (st.options?.username
-          ? [`Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe `, st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')]
-          : 'Invité') : 'Selon l’adresse du serveur Theia', ` · version ${st.options?.version ?? '—'}`),
-        h('dt', {}, 'Espace'), h('dd', {}, space),
-        h('dt', {}, 'Droits constatés'), h('dd', {}, accessText(st)),
-        st.nodes?.length ? [h('dt', {}, 'Par nœud'), h('dd', {}, h('ul', { class: 'node-states' },
-          nodeLines(st).map((l) => h('li', { class: l.ok ? null : 'field-error', 'data-node': l.node }, l.text))))] : null,
-        st.playout ? [h('dt', {}, 'Droits d’envoi'), h('dd', {}, `dépôt dans « ${folderLabel(st.folder_id)} »`)]
-          : [h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
-            st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')]),
-      st.playout ? h('div', { class: 'index-block' },
-        h('div', { class: 'ingest-head' }, h('strong', {}, 'Destination « Send to »')),
-        h('p', { class: 'help' }, 'Reçoit les médias envoyés depuis leur fiche (format pivot). Jamais indexé ni surveillé par Theia : les fichiers déposés ici n’apparaissent pas dans la médiathèque.'))
-        : h('div', { class: 'index-block' },
-        h('div', { class: 'ingest-head' }, h('strong', {}, 'Indexation'), badge(SCAN_STATES, istate),
-          h('span', { class: 'help' }, st.scan_paused ? 'automatique suspendue' : st.watch_enabled ? `surveillance toutes les ${intervalText(st.watch_interval_seconds)}`
-            : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle')),
-        istate === 'running' || istate === 'pending' ? h('progress', { 'aria-label': 'Indexation en cours' }) : null,
-        h('p', { class: istate === 'failed' ? 'field-error' : 'help', role: istate === 'running' ? 'status' : null }, scanSummary(scan),
-          scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : ''),
-        scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
-          h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
-        st.can_manage || st.can_scan ? h('div', { class: 'actions' }, indexActions(st)
-          .filter((a) => st.can_manage || a.id === 'scan')        // droit « lancer un scan » seul : pas de pause
-          .map((a) => indexAction(st, a))) : null),
-      st.playout ? null : watchBlock(st),
-      st.can_manage ? h('div', { class: 'actions' },
-        act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),
-        act('Parcourir', 'browse', () => browser(st, ''), 'btn btn-small'),
-        act('Modifier', 'edit', () => openForm(st)),
-        act(st.enabled ? 'Déconnecter' : 'Connecter', 'toggle', async (e) => {
-          const btn = e.currentTarget;
-          if (st.enabled) {
-            const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur Theia.',
-              consequences: [`Les ${plural(st.assets, 'média indexé', 'médias indexés')} restent dans la médiathèque, mais leurs originaux deviennent inaccessibles (aperçus conservés).`,
-                'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.', 'Une fois déconnecté, le stockage pourra être supprimé.'],
-              confirmLabel: 'Déconnecter' });
-            if (!ok) return;
-          }
-          await run(btn, 'Patientez…', async () => {
-            await api.updateStorage(st.id, { enabled: !st.enabled });
-            formMessage(msg, 'ok', st.enabled ? `« ${st.name} » déconnecté.` : `« ${st.name} » sera connecté dans quelques secondes.`);
-          }, `toggle-${st.id}`);
-        }, 'btn btn-small requires-online'),
-        // Suppression : seulement une fois déconnecté, et après saisie du mot « Supprimer » (revérifié par l'API).
-        st.enabled ? null : act('Supprimer', 'delete', async () => {
-          const word = await typedConfirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`,
-            message: 'La configuration du stockage est effacée. Cette action est irréversible.',
-            consequences: deleteConsequences(st), confirmLabel: 'Supprimer le stockage' });
-          if (!word) return;
-          try {
-            await api.deleteStorage(st.id, word);
-            formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`);
-            announce(`Stockage ${st.name} supprimé.`);
-          } catch (err) { formMessage(msg, 'error', `Suppression impossible : ${err.message}`); }
-          await load({ quiet: true });
-        }, 'btn btn-small btn-danger requires-online')) : null,
-      st.can_manage && st.enabled ? h('p', { class: 'help' }, 'Pour supprimer ce stockage, déconnectez-le d’abord.') : null);
+      spaceBar(st),
+      h('div', { class: 'sto-grid' },
+        h('section', { class: 'sto-part', 'aria-labelledby': 'h-sto-conn' }, h('div', { class: 'sto-part-head' }, h('h3', { id: 'h-sto-conn' }, 'Connexion')),
+          h('dl', { class: 'sto-meta' },
+            row('Emplacement', h('span', { class: 'mono' }, storageAddress(st.protocol, st.host, st.share))),
+            row('Accès', st.protocol !== 'smb' ? 'Selon l’adresse du serveur Theia' : smbAccount ? `Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username}` : 'Invité'),
+            smbAccount ? row('Mot de passe', st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')) : null,
+            row('Version', `${PROTOCOLS[st.protocol]?.label || st.protocol} ${st.options?.version ?? '—'}`),
+            row('Mode', st.read_only ? 'Lecture seule' : 'Lecture et écriture'),
+            row('Droits constatés', accessText(st)),
+            st.nodes?.length ? row('Par nœud', h('ul', { class: 'node-states' }, nodeLines(st).map((l) => h('li', { class: l.ok ? null : 'field-error', 'data-node': l.node }, l.text)))) : null,
+            st.playout ? row('Droits d’envoi', `dépôt dans « ${folderLabel(st.folder_id)} »`) : null)),
+        h('div', {}, st.playout ? h('section', { class: 'sto-part', 'aria-labelledby': 'h-sto-send' }, h('div', { class: 'sto-part-head' }, h('h3', { id: 'h-sto-send' }, 'Destination « Send to »')),
+          h('p', { class: 'help' }, 'Reçoit les médias envoyés depuis leur fiche (format pivot). Jamais indexé ni surveillé par Theia : les fichiers déposés ici n’apparaissent pas dans la médiathèque.'))
+          : h('section', { class: 'sto-part index-part', 'aria-labelledby': 'h-sto-index' },
+            h('div', { class: 'sto-part-head' }, h('h3', { id: 'h-sto-index' }, 'Indexation')),
+            istate === 'running' || istate === 'pending' ? h('progress', { 'aria-label': 'Indexation en cours' }) : null,
+            h('dl', { class: 'sto-meta' },
+              row('État', badge(SCAN_STATES, istate)),
+              row('Fréquence', st.scan_paused ? 'automatique suspendue' : st.watch_enabled ? `surveillance toutes les ${intervalText(st.watch_interval_seconds)}`
+                : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle'),
+              row('Dernier scan', h('span', { class: istate === 'failed' ? 'field-error' : null, role: istate === 'running' ? 'status' : null }, scanSummary(scan),
+                scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : '')),
+              row('Médias', plural(st.assets, 'média indexé', 'médias indexés'), st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : ''),
+              row('Dossier', h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)))),
+            scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
+              h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
+            st.can_manage || st.can_scan ? h('div', { class: 'sto-actions' }, indexActions(st)
+              .filter((a) => st.can_manage || a.id === 'scan')        // droit « lancer un scan » seul : pas de pause
+              .map((a) => indexAction(st, a))) : null),
+        st.playout ? null : watchBlock(st))));
   };
 
   const schedule = (items) => {
@@ -600,6 +638,29 @@ export async function render({ api, state, params, main, signal }) {
       || s.watch?.pending_files);
     timer = setTimeout(() => { if (document.hidden) { schedule(items); return; } load({ quiet: true }); }, busyNow ? 2000 : 10000);
   };
+
+  /** Liste à gauche, stockage choisi à droite. */
+  function draw() {
+    const data = shown;
+    const children = [];
+    if (!data.service_online && data.items.length) {
+      children.push(stateBox({ kind: 'offline', title: 'Service de montage injoignable',
+        message: 'Les stockages déjà connectés restent utilisables, mais aucun ne peut être connecté, reconnecté ni testé. Vérifiez le service « storage-mounter ».' }));
+    }
+    const counts = { ok: data.items.filter((s) => connectionState(s) === 'mounted').length, err: data.items.filter((s) => ['error', 'offline'].includes(connectionState(s))).length };
+    const current = pickStorage(data.items, selected);
+    children.push(data.items.length ? h('section', { 'aria-labelledby': 'h-storages' },
+      h('h2', { id: 'h-storages', class: 'visually-hidden' }, 'Stockages configurés'),
+      h('p', { class: 'help sto-count', role: 'status' }, `${plural(data.items.length, 'stockage')} · ${counts.ok} connecté${counts.ok > 1 ? 's' : ''}`,
+        counts.err ? h('strong', { class: 'field-error' }, ` · ${counts.err} en erreur`) : ''),
+      h('div', { class: 'sto-layout' }, h('ul', { class: 'sto-list' }, data.items.map((st) => listItem(st, st === current))), card(current)))
+      : stateBox({ kind: 'empty', title: 'Aucun stockage connecté',
+        message: 'Utilisez « Ajouter un stockage » en haut de la page pour connecter un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.' }));
+    const active = document.activeElement;
+    const keep = focusKey || (live.contains(active) ? active?.dataset?.key : null);
+    replace(live, ...children);
+    if (keep) { live.querySelector(`[data-key="${keep}"]`)?.focus({ preventScroll: true }); focusKey = null; }
+  }
 
   async function load({ quiet = false } = {}) {
     if (!quiet) replace(live, loadingState('Chargement des stockages…'));
@@ -611,23 +672,8 @@ export async function render({ api, state, params, main, signal }) {
       return;
     }
     if (signal.aborted) return;
-    const children = [];
-    if (!data.service_online && data.items.length) {
-      children.push(stateBox({ kind: 'offline', title: 'Service de montage injoignable',
-        message: 'Les stockages déjà connectés restent utilisables, mais aucun ne peut être connecté, reconnecté ni testé. Vérifiez le service « storage-mounter ».' }));
-    }
-    const counts = { ok: data.items.filter((s) => connectionState(s) === 'mounted').length, err: data.items.filter((s) => ['error', 'offline'].includes(connectionState(s))).length };
-    children.push(h('section', { 'aria-labelledby': 'h-storages' },
-      h('div', { class: 'section-head' }, h('h2', { id: 'h-storages' }, 'Stockages configurés'),
-        data.items.length ? h('p', { class: 'help', role: 'status' }, `${plural(data.items.length, 'stockage')} · ${counts.ok} connecté${counts.ok > 1 ? 's' : ''}`,
-          counts.err ? h('strong', { class: 'field-error' }, ` · ${counts.err} en erreur`) : '') : null),
-      data.items.length ? h('ul', { class: 'ingest-sources' }, data.items.map(card))
-        : stateBox({ kind: 'empty', title: 'Aucun stockage connecté',
-          message: 'Utilisez « Ajouter un stockage » en haut de la page pour connecter un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.' })));
-    const active = document.activeElement;
-    const keep = focusKey || (live.contains(active) ? active?.dataset?.key : null);
-    replace(live, ...children);
-    if (keep) { live.querySelector(`[data-key="${keep}"]`)?.focus(); focusKey = null; }
+    shown = data;
+    draw();
     schedule(data.items);
   }
 
