@@ -2,7 +2,7 @@
 employée non supprimable, chemins sûrs, règle de conflit, envoi depuis le worker (destination simulée), échec clair."""
 import io
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -388,6 +388,29 @@ def test_watch_remote_server_imports_once(media_world, monkeypatch, secret_key):
     assert watch.poll_workflow(wf_id) == 0
     # Serveur employé par un workflow : ne peut pas être retiré sans prévenir.
     assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": []}).status_code in (409, 422)
+
+
+def test_watch_remote_ignores_the_copy_kept_after_a_restore(media_world, monkeypatch, secret_key):  # noqa: F811
+    """Original restauré en gardant sa copie sur le serveur surveillé : cette copie n'est pas importée comme un nouveau média ;
+    un fichier d'une autre taille au même nom l'est."""
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    first = add_asset(Session, ids["rushes"], "ancien")
+    with Session() as s:
+        a = s.get(Asset, first)
+        a.archive, a.restored_at, a.size_bytes = None, datetime.now(timezone.utc), 7
+        s.commit()
+        path = f"/livraisons/entrees/{a.code}_ancien.mp4"
+    r, server, watch, clock = _remote_watch(media_world, monkeypatch, {path: [b"archive", 1.0]})
+    wf_id = uuid.UUID(r.json()["id"])
+    for _ in range(3):
+        assert watch.poll_workflow(wf_id) == 0
+        clock.advance(100)
+    with Session() as s:
+        assert s.scalars(select(WorkflowRun)).all() == [] and len(s.scalars(select(Asset)).all()) == 1
+    server.files[path] = [b"un autre contenu", 2.0]
+    watch.poll_workflow(wf_id)
+    clock.advance(100)
+    assert watch.poll_workflow(wf_id) == 1
 
 
 def test_watch_remote_server_to_storage_and_delete(media_world, monkeypatch, secret_key):  # noqa: F811

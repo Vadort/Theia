@@ -13,12 +13,13 @@ import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
 from mam.mediatypes import mime_for
-from mam.models import Asset, AssetAttachment, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
+from mam.models import (Asset, AssetAttachment, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, FileCheck, Folder, Storage,
+                        WorkflowMediaJob, WorkflowStep)
 from mam.permissions import Right, effective_rights
 from mam.workflows import grouping, media
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
@@ -376,6 +377,8 @@ def _apply_to_created(ctx: StepContext, asset: Asset, out: dict) -> dict:
     asset.size_bytes = int(f.get("size") or 0)
     asset.status = AssetStatus.PENDING
     asset.media_metadata, asset.duration_seconds = None, None
+    # Même clé, autre contenu : l'empreinte de l'ancien fichier signalerait à tort un média abîmé (mam.fixity).
+    ctx.db.execute(delete(FileCheck).where(FileCheck.storage_key == asset.storage_key).execution_options(synchronize_session=False))
     _enqueue_index(ctx, str(asset.id))
     done = {k: v for k, v in out.items() if k not in ("media_job", "phase", "progress", "detail")}
     done["updated_asset"] = asset.code

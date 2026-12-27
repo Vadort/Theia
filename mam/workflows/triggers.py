@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, AssetStatus, Folder, Storage, Workflow, WorkflowRun, WorkflowStep, WorkflowWatchFile
+from mam.models import ASSET_CODE_RE, Asset, AssetStatus, Folder, Storage, Workflow, WorkflowRun, WorkflowStep, WorkflowWatchFile
 from mam.permissions import Right, effective_rights
 from mam.workflows import watch_sidecar
 from mam.workflows.bricks import TRIGGERS, Brick, BrickError, BrickInvalid, Param, _folder
@@ -456,8 +456,9 @@ class WatchFolders:
                     db.delete(row)
                     row = None
                 if row is None:
-                    db.add(WorkflowWatchFile(id=uuid.uuid4(), workflow_id=wf_id, storage_id=sid, path=rel, size=size,
-                                             mtime=mtime, state="pending", changed_at=now, updated_at=now))
+                    mine = _restored_copy(db, rel, size) if source is not None else None
+                    db.add(WorkflowWatchFile(id=uuid.uuid4(), workflow_id=wf_id, storage_id=sid, path=rel, size=size, mtime=mtime,
+                                             state="done" if mine else "pending", asset_id=mine, changed_at=now, updated_at=now))
                     continue
                 stale = row.state == "importing" and now - _aware(row.updated_at) > WATCH_IMPORTING_STALE
                 if row.size != size or row.mtime != mtime:
@@ -808,6 +809,14 @@ class WatchFolders:
             except Exception:
                 log.exception("watch folder : erreur (nouvel essai)", extra={"event": "workflow_watch_error"})
             stop.wait(tick)
+
+
+def _restored_copy(db: Session, rel: str, size: int) -> uuid.UUID | None:
+    """Média restauré en gardant sa copie sur ce serveur (« <ID>_<nom> », même taille) : cette copie n'est pas un nouveau média."""
+    code, sep, _ = os.path.basename(rel).partition("_")
+    if not sep or not ASSET_CODE_RE.fullmatch(code):
+        return None
+    return db.scalar(select(Asset.id).where(Asset.code == code, Asset.size_bytes == size, Asset.restored_at.is_not(None)))
 
 
 def _under(rel: str, path: str) -> bool:

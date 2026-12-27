@@ -894,7 +894,15 @@ def gpu(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
 
 @app.post("/jobs", dependencies=[Depends(authorized)])
 def run_job(job: JobIn, launcher: Annotated[Launcher, Depends(get_launcher)]) -> StreamingResponse:
-    container_id = launcher.start(job)
+    from requests.exceptions import ConnectionError as DockerDown, Timeout
+    try:
+        container_id = launcher.start(job)
+    except (DockerDown, Timeout) as exc:
+        # Docker n'a pas répondu à temps : passager, le job attend et revient (un 500 comptait comme un échec du traitement).
+        # Conteneur créé malgré tout : suivi par personne, retiré au prochain nettoyage.
+        log.warning("Docker trop lent : démarrage du job remis à plus tard", extra={"event": "launcher_docker_slow", "job": str(job.job_id),
+                    "error": type(exc).__name__, "action": "si le message se répète : vérifier la charge et le disque du nœud"})
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Docker ne répond pas : nouvel essai") from None
     return StreamingResponse(launcher.stream(job, container_id), media_type="application/x-ndjson")
 
 

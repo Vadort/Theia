@@ -687,3 +687,14 @@ def test_error_log_of_a_container_just_removed_is_empty(code, silent):
     else:
         with pytest.raises(docker.errors.APIError):
             backend.stderr_tail("c")
+
+
+def test_slow_docker_is_not_a_failure(setup):
+    """Docker sans réponse à temps : 503 (le job attend et revient), jamais 500 (compté comme un échec du traitement)."""
+    from requests.exceptions import ReadTimeout
+    client, backend, launcher = setup
+    real, backend.run = backend.run, lambda name, spec: (_ for _ in ()).throw(ReadTimeout("read timeout=30"))
+    body = job()
+    assert client.post("/jobs", headers=AUTH, json=body).status_code == 503
+    backend.run = real
+    assert launcher.active == {} and client.post("/jobs", headers=AUTH, json=body).status_code == 200     # rien de retenu

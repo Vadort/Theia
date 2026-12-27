@@ -187,6 +187,13 @@ class Checker:
             return self._save(key, state="changed")
         return self._save(key, state="ok", sha=found, size=size, signature=current)
 
+    def _rewritten(self, db: Session, key: str) -> bool:
+        """Fichier remplacé par Theia elle-même (workflow « Créer un asset » puis « Transcoder ») pendant ou juste avant cette
+        lecture : ce qui a été lu ne dit rien de son intégrité."""
+        jobs = db.scalars(select(WorkflowMediaJob.params).where(WorkflowMediaJob.kind == "copy", or_(
+            WorkflowMediaJob.status.in_(("pending", "processing")), WorkflowMediaJob.finished_at > self.clock() - RETRY)))
+        return any(pair.get("dst") == key for p in jobs for pair in (p or {}).get("pairs") or [])
+
     def _save(self, key: str, *, state: str | None = None, sha: str | None = None, size: int | None = None, signature: str | None = None,
               postpone: bool = False, attempts: int = 0) -> None:
         now = self.clock()
@@ -194,6 +201,8 @@ class Checker:
             keys = _originals().subquery()
             if db.scalar(select(keys.c.key).where(keys.c.key == key).limit(1)) is None:
                 return                                                 # média supprimé entre-temps
+            if not postpone and self._rewritten(db, key):
+                state, postpone = None, True
             row = db.get(FileCheck, key)
             if row is None:
                 row = FileCheck(storage_key=key, state="ok", accepted=False, attempts=0)

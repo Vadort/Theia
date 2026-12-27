@@ -2,15 +2,17 @@
 transformation de texte, composition (branches, sous-workflow, pour chaque), attente d'un événement, cadence,
 notification, rapport téléchargeable, métadonnées à côté de Send to, accès réseau des scripts."""
 import base64
+import hashlib
 import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
-from mam.models import Asset, WorkflowMediaJob, WorkflowRun, WorkflowStep
+from mam.models import Asset, AssetStatus, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.workflows import media, media_ops
 from tests.test_workflow_media import H264, add_storage, media_world, one_run, steps_of, work  # noqa: F401
 from tests.test_workflows import add_asset, drain, graph_body, index, link, node, world  # noqa: F401
@@ -521,6 +523,77 @@ def test_transcribe_brick_writes_subtitles_and_field(media_world):
 
 
 # --- Créer un asset puis transcoder : l'asset créé prend le fichier transcodé ---------------------------------------
+
+def test_transcode_after_create_never_reported_as_damaged(media_world, monkeypatch):
+    """Fichier de l'asset créé remplacé par son transcodage : le contrôle d'intégrité, passé avant, pendant ou après, ne le
+    signale jamais ; un vrai changement ensuite l'est."""
+    from mam import fixity
+    from mam.models import FileCheck
+    from mam.workflows import media_bricks
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    late = []
+
+    class Files:                                                  # ce que lit le contrôle d'intégrité
+        def size(self, key):
+            return len(base.objects[key][0])
+
+        def open(self, key):
+            data = base.objects[key][0]
+            return SimpleNamespace(chunks=iter([data]), length=len(data), close=lambda: None)
+    checker = fixity.Checker(Session, Files(), clock=lambda: datetime.now(timezone.utc) + timedelta(hours=sum(late)), sleep=lambda _s: None)
+    seen, during, real = [], [], media_bricks._apply_to_created
+
+    def apply(ctx, asset, out):
+        during.append(asset.storage_key)
+        return real(ctx, asset, out)
+    monkeypatch.setattr(media_bricks, "_apply_to_created", apply)
+    start(client, h, ids, Session,
+          [node("c", "asset.create", source="original", target="fixed", folder_id=str(ids["prets"]), title="HQ", switch=True),
+           node("tr", "media.transcode", container="mov", video_codec="prores", prores_profile="hq", audio_codec="pcm_s24le")],
+          [link("t", "c"), link("c", "tr")])
+    with Session() as s:
+        parent = s.scalars(select(Asset)).one()
+        base.objects[parent.storage_key] = (b"ORIGINAL", "video/mp4")
+        known = parent.id
+    r = runner()
+    copy = r._copy
+
+    def copied(job_id, p):
+        key = p["pairs"][0]["dst"]
+        if key in base.objects:                                   # remplacement : déjà contrôlé avant…
+            with Session() as s:                                  # (indexé entre les deux étapes, comme en service)
+                s.scalar(select(Asset).where(Asset.storage_key == key)).status = AssetStatus.INDEXED
+                s.commit()
+            checker._save(key, state="ok", sha=hashlib.sha256(base.objects[key][0]).hexdigest(), size=8)
+        out = copy(job_id, p)
+        with Session() as s:
+            row = s.get(FileCheck, key)
+        if row is not None:                                       # … et relu juste après, avant l'enregistrement
+            seen.append(key)
+            checker._check(key, 8, row.sha256, None, "ok", 0, 1000)
+        return out
+    r._copy = copied
+    work(Session, r)
+    assert one_run(Session).status == "succeeded" and len(during) == 1
+    key = during[0]
+    assert seen == [key]
+    with Session() as s:
+        assert s.get(FileCheck, key) is None and fixity.alerts(s) == []
+        new = s.scalar(select(Asset).where(Asset.id != known))
+        new.status = AssetStatus.INDEXED
+        new.size_bytes = len(base.objects[key][0])
+        s.commit()
+        size = new.size_bytes
+    late.append(2)
+    checker._check(key, size, None, None, "ok", 0, 1000)
+    with Session() as s:
+        good = s.get(FileCheck, key).sha256
+    assert good == hashlib.sha256(base.objects[key][0]).hexdigest()
+    base.objects[key] = (b"X" * size, "video/quicktime")
+    checker._check(key, size, good, None, "ok", 0, 1000)
+    with Session() as s:
+        assert len(fixity.alerts(s)) == 1
+
 
 def test_transcode_after_create_updates_created_asset(media_world):
     client, Session, h, ids, storage, base, runner, queued, tmp = media_world
