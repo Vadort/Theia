@@ -897,7 +897,7 @@ def test_light_jobs_have_their_lane_and_oldest_run_goes_first(media_world):  # n
             s.add(run)
             s.flush()
             # Travaux de l'exécution récente créés avant ceux de l'ancienne : l'ordre d'arrivée ne décide pas.
-            for kind in ("transcode", "copy"):
+            for kind in ("transcode", "copy", "archive"):
                 job = WorkflowMediaJob(run_id=run.id, kind=kind, params={}, created_at=now - timedelta(seconds=60 - age))
                 s.add(job)
                 s.flush()
@@ -914,9 +914,14 @@ def test_light_jobs_have_their_lane_and_oldest_run_goes_first(media_world):  # n
     while r.run_once(media.LIGHT_KINDS):
         pass
     assert done == [("ancienne", "copy"), ("récente", "copy")]           # les encodages restent à la file générale
+    # « Archiver » : sa propre voie, sans attendre les encodages ni retenir les petites copies
+    while r.run_once(media.TRANSFER_KINDS):
+        pass
+    assert done[2:] == [("ancienne", "archive"), ("récente", "archive")]
+    assert not set(media.LIGHT_KINDS) & set(media.TRANSFER_KINDS)
     while r.run_once():
         pass
-    assert done[2:] == [("ancienne", "transcode"), ("récente", "transcode")]
+    assert done[4:] == [("ancienne", "transcode"), ("récente", "transcode")]
 
 
 def test_stopping_service_hands_its_jobs_over_at_once(media_world, monkeypatch):

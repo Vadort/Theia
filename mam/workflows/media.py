@@ -778,7 +778,11 @@ def utcnow() -> datetime:
 
 # Travaux sans FFmpeg (lecture, copie ou suppression de fichiers) : un fil leur est réservé (voie rapide), pour ne pas
 # attendre des minutes derrière des encodages un travail d'une seconde.
-LIGHT_KINDS = ("copy", "checksum", "sidecar", "stat", "purge", "purge_files")
+LIGHT_KINDS = ("copy", "checksum", "sidecar", "stat", "purge", "purge_files", "unarchive")
+# Transferts de fichiers entiers (archiver, restaurer, déposer, livrer) : aucun encodage, mais des minutes pour un gros
+# fichier. Leur propre fil : ils n'attendent pas les encodages (constaté : « Archiver » sans départ après 15 min) et ne
+# retiennent pas la voie rapide. Restaurer un extrait découpe avec FFmpeg, sans réencoder, dans la limite des places.
+TRANSFER_KINDS = ("archive", "restore", "restore_part", "deposit", "deliver")
 
 
 class JobFailed(Exception):
@@ -950,7 +954,7 @@ class MediaRunner:
 
     # Boucle ---------------------------------------------------------------------------------------------------------
     def run_forever(self, stop: threading.Event, idle: float = 2.0, kinds: tuple[str, ...] | None = None) -> None:
-        """`kinds` : seulement ces types de travaux (voie rapide) ; None : tous."""
+        """`kinds` : seulement ces types de travaux (voie rapide, transferts) ; None : tous."""
         log.info("travaux média des workflows : service démarré", extra={"event": "workflow_media_started"})
         while not stop.is_set():
             try:
@@ -961,7 +965,7 @@ class MediaRunner:
                               extra={"event": "workflow_media_loop_failed"})
                 worked = False
             if not worked:
-                if self.source_cache is not None and kinds:          # un seul fil s'en charge (voie rapide)
+                if self.source_cache is not None and kinds == LIGHT_KINDS:          # un seul fil s'en charge (voie rapide)
                     self.source_cache.purge()
                 stop.wait(idle)
 

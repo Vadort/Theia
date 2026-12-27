@@ -640,6 +640,11 @@ Chaque brique de traitement écrit son propre fichier dans le stockage de Theia 
 
 Si les jobs sont gardés sans limite (0), leurs fichiers le sont aussi.
 
+## Ordre de passage
+
+Priorité du job d'abord, puis le plus ancien. Deux voies évitent d'attendre derrière les encodages : une pour les petits
+travaux (copie, somme de contrôle, suppression), une pour les transferts (archiver, restaurer, déposer, livrer).
+
 ## Réglages
 
 | Variable | Défaut | Rôle |

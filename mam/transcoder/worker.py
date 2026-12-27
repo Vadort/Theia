@@ -1179,7 +1179,7 @@ def _start_senders(s, queue, slots, stop) -> NvencDetector:
 def _start_workflow_media(s, transcoder, slots, stop) -> None:
     """Travaux média des workflows (mam.workflows.media) : mêmes FFmpeg (conteneurs dédiés ou local), dossier de travail,
     détection NVENC et limite globale que les dérivés ; écriture sur les stockages SMB/NFS montés (dépôt, purge)."""
-    from mam.workflows.media import LIGHT_KINDS, MediaRunner
+    from mam.workflows.media import LIGHT_KINDS, TRANSFER_KINDS, MediaRunner
     # Scripts : seulement en conteneurs dédiés (lanceur) ; en mode local, aucune isolation possible → refusés.
     script_runner = getattr(transcoder.ffmpeg, "run_script", None) if s.ffmpeg_runner == "docker" else None
     from mam.workflows.media import MediaWatchdog
@@ -1221,6 +1221,7 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
         start(f"workflow-media-{i}")
     if concurrency > 0:
         start("workflow-media-light", LIGHT_KINDS)          # travaux sans FFmpeg : pas d'attente derrière les encodages
+        start("workflow-media-transfer", TRANSFER_KINDS)    # archiver, restaurer, déposer, livrer
     # Chien de garde : reprend un travail figé même si tous les fils sont bloqués, et remplace le fil bloqué.
     dog = MediaWatchdog(get_session, lambda n: start(f"workflow-media-r{n}"))
     threading.Thread(target=dog.run_forever, args=(stop,), name="workflow-media-watchdog", daemon=True).start()
