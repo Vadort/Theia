@@ -47,6 +47,7 @@ Première version publique, en préparation (0.1.0).
 - Workflows : encodages qui se suivent et analyses d'un même fichier faits en un seul passage (environ 40 % de temps en moins)
 - Sonie des encodages : un gain constant remplace la normalisation variable quand il suffit ; dynamique du son conservée, calcul plus court
 - Encodage 4K sur processeur dans un grand conteneur : il était arrêté faute de mémoire (code 137)
+- Workflows : la page rouvre le dernier workflow affiché, au lieu du premier de la liste
 - Workflows : recherche dans la liste des briques (nom, catégorie ou description) et dans celle des workflows, dont l'ordre se
   change à la souris ou au clavier
 - Sauvegardes de la base : copie locale activée par défaut (`/srv/DB_PGSQL/BACKUP` sur le serveur de

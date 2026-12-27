@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { brickGroups, filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam, withoutExit } from '../../mam/ui/static/js/views/workflows.js';
+import { brickGroups, filterBricks, filterWorkflows, moveWorkflow, openingWorkflow, paramChoices, paramVisible, setParam, withoutExit } from '../../mam/ui/static/js/views/workflows.js';
 
 const brick = JSON.parse(readFileSync(new URL('./fixtures/transcode-brick.json', import.meta.url)));
 const param = (key) => brick.params.find((p) => p.key === key);
@@ -15,6 +15,16 @@ test('message d’étape : la sortie déjà affichée à côté du statut n’es
   assert.equal(withoutExit('niveau = -18 → trop fort', { key: 'r1', label: 'trop fort' }), 'niveau = -18');
   assert.equal(withoutExit('a → b', { key: 'fail', label: 'non conforme' }), 'a → b');
   assert.equal(withoutExit('a → b', null), 'a → b');
+});
+
+test('ouverture de la page : workflow de l’adresse, sinon le dernier affiché, sinon le premier', () => {
+  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.equal(openingWorkflow(list, 'c', 'b'), 'c');
+  assert.equal(openingWorkflow(list, undefined, 'b'), 'b');
+  assert.equal(openingWorkflow(list, 'supprimé', 'b'), 'b');
+  assert.equal(openingWorkflow(list, undefined, 'supprimé'), 'a');
+  assert.equal(openingWorkflow(list, undefined, null), 'a');
+  assert.equal(openingWorkflow([], undefined, 'b'), null);
 });
 
 test('recherche de briques : nom, catégorie ou description, sans accents', () => {

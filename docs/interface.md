@@ -178,6 +178,7 @@ Vignettes, proxys, formats pivot, envois et jobs de workflow, avec leur état, l
   liens de la brique choisie sont en surbrillance.
 - **Workflows** : lancer, modifier, activer ou désactiver, supprimer, **exporter** et **importer** en JSON. L'export ne
   contient ni la clé ni le secret d'un webhook ; un import arrive désactivé.
+  La page rouvre le dernier workflow affiché sur ce navigateur.
 - **Jobs du moteur** : étapes dépliables, rapports, relance, suppression, validations en attente. Un job est « en action »
   dès que le traitement commence ; avant, il est « en attente ». Fini, il est « réussi », « en échec » ou « abandonné ».
 - **Webhook** : adresse à appeler, bouton Copier et exemple `curl`, pour les gestionnaires de workflows.

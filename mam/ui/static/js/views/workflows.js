@@ -23,6 +23,7 @@ import { followProduced, ignoredWork } from '../workflow-source.js';
 
 const REFRESH_MS = 2500;
 const JOBS_KEY = 'theia.workflows.jobs';
+const LAST_KEY = 'theia.workflows.last';     // dernier workflow affiché, repris à la prochaine ouverture de la page
 const FOLD_KEY = 'theia.workflows.folded';   // panneaux repliés : « side », « inspector »
 const LIVE_STATES = { ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' };
 const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Réussis'], ['cancelled', 'Annulés']];
@@ -52,6 +53,13 @@ export function firstBrick(found, query) {
   const norm = (s) => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
   const starts = (b) => [b.label, translate(b.label || '')].some((s) => norm(s).startsWith(norm(query)));
   return norm(query) ? found.find(starts) || found[0] || null : null;
+}
+
+const lastWorkflow = () => { try { return localStorage.getItem(LAST_KEY); } catch { return null; } };
+const rememberWorkflow = (id) => { if (id) try { localStorage.setItem(LAST_KEY, id); } catch { /* stockage indisponible */ } };
+/** Workflow affiché à l'ouverture : celui de l'adresse, sinon le dernier affiché, sinon le premier de la liste. */
+export function openingWorkflow(workflows, wanted, last) {
+  return [wanted, last].find((id) => id && workflows.some((w) => w.id === id)) || workflows[0]?.id || null;
 }
 
 /** Workflows dont le nom ou la description contient tous les mots cherchés. */
@@ -361,7 +369,7 @@ export async function render({ api, state, params, main, signal }) {
     notifyChannels: options.notify_channels || [], logos: options.logos || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [], deliveryTargets: options.delivery_targets || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
-  let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
+  let selectedId = openingWorkflow(workflows, params.id, lastWorkflow());
   let editing = null;                 // { wf (null : nouveau), draft: { name, description, enabled, graph } }
   let canvas = null;
   let selectedNode = null;
@@ -1336,7 +1344,7 @@ export async function render({ api, state, params, main, signal }) {
     await loadRuns();
   };
 
-  const drawAll = () => { drawSide(); drawBar(); mountCanvas(); drawInspector(); };
+  const drawAll = () => { rememberWorkflow(selectedId); drawSide(); drawBar(); mountCanvas(); drawInspector(); };
 
   // Tableau des jobs repliable (choix mémorisé) : masqué, le canevas prend toute la hauteur disponible.
   const jobsToggle = h('button', { type: 'button', class: 'btn btn-small', id: 'wf-jobs-toggle', 'aria-controls': 'wf-jobs-body' });
@@ -1381,6 +1389,12 @@ export async function render({ api, state, params, main, signal }) {
   setJobsShown(jobsShown);
   ['side', 'inspector'].forEach((k) => setFolded(k, folded.has(k), false));
   drawAll();
+  // Longue liste : le workflow repris est visible d'emblée (seule la liste défile, pas la page).
+  const shownItem = document.getElementById(`wf-item-${selectedId}`), sideBox = shownItem?.closest('.wf-side');
+  if (sideBox) {
+    const item = shownItem.getBoundingClientRect(), box = sideBox.getBoundingClientRect();
+    if (item.bottom > box.bottom) sideBox.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+  }
   try {
     await Promise.all([loadRuns(), loadLive(), loadApprovals()]);
   } catch (err) {
