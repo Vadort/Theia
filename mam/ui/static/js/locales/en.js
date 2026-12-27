@@ -1095,6 +1095,7 @@ export const EN = {
 "Disponible": "Available",
 "Distributeur": "Distributor",
 "Diviser en branches": "Split into branches",
+"Docker ne répond pas : nouvel essai": "Docker is not responding: retrying",
 "Document": "Document",
 "Documentation de l’API": "API documentation",
 "Domaine": "Domain",
