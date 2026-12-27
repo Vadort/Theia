@@ -61,6 +61,19 @@ docker run -d --rm --name mam-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=m
 TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:55432/mam_test pytest
 ```
 
+Le dépôt n'a pas d'intégration continue : lancer les tests avant de proposer un changement.
+
+### Tests de charge
+
+Sur le manager, contre la pile en service. Les données de test sont isolées, puis supprimées ; les options sont en tête du script.
+
+```bash
+scripts/loadtest/swarm.sh --confirm-swarm mam --users 50 --workflows 8 --features 300      # charge et tour des fonctions
+scripts/loadtest/swarm.sh --confirm-swarm mam --features 60 --feature-cases "archivage"    # un seul contrôle
+```
+
+Résultats : `scripts/loadtest/RESULTS-*.md`. Pile Compose jetable : `scripts/loadtest/run.sh`.
+
 ## Vérification de bout en bout
 
 ```bash

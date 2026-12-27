@@ -123,6 +123,8 @@ Toutes les variables : [configuration.md](configuration.md). `--set` refuse les 
 | `--profile auto` | `standard` | applique la configuration conseillée, sans question ; `station` : réglages fixes d'un poste puissant (12 cœurs, 16 Go) |
 | `--minio-dir`, `--minio-max-size` | demandés | disque des médias et place maximale |
 | `--storage-root` | `/srv/mam/storages` | dossier des montages SMB / NFS |
+| `--public-host` | détecté | adresse montrée aux émetteurs SRT et RTMP |
+| `--grafana-user`, `--grafana-password-file` | `admin`, demandé | compte administrateur de Grafana |
 | `--no-logs`, `--no-monitoring`, `--no-gpu`, `--no-mxl`, `--no-swagger` | tout activé | retirer un composant ; `--with-…` le remet |
 
 **Capacité**

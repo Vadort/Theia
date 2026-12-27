@@ -170,7 +170,8 @@ Surveille un sous-dossier d'un stockage SMB ou NFS, ou d'un serveur SFTP, FTP ou
 - Le dossier surveillé est retiré de l'indexation du stockage : un fichier n'est jamais pris deux fois. La racine du stockage et le dossier des
   sauvegardes de la base sont refusés.
 - Serveur distant : le fichier est téléchargé sur le worker, sa taille vérifiée, puis importé. Serveur coupé : rien n'est perdu, la surveillance
-  reprend. Les originaux archivés par Theia sur ce serveur et les objets S3 en stockage froid sont ignorés.
+  reprend. Les originaux archivés par Theia sur ce serveur,
+  la copie gardée après une restauration et les objets S3 en stockage froid sont ignorés.
 - Un fichier n'est repris que s'il change. Un import en échec est retenté 3 fois.
 - Variables : `{var.watch.path}`, `{var.watch.name}`, `{var.watch.size}`, `{var.watch.storage}`.
 

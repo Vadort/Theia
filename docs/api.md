@@ -233,6 +233,7 @@ dans `?access=`. Il cesse de fonctionner avec la session, et les droits sont rev
 | `POST /workflow-runs/{id}/retry`, `/cancel` | `workflows.manage` | relance depuis la brique en échec ; annule |
 | `PATCH /workflow-runs/{id}` | `workflows.manage` | priorité |
 | `GET /workflow-approvals`, `POST …/decision` | `workflows.approve` pour décider | validations en attente |
+| `POST /workflows/script-tests`, `GET` et `DELETE …/{id}` | administrateur | essaie le code d'une brique Script sans l'enregistrer |
 | `PUT /workflows/order` | `workflows.manage` | ordre de la liste, commun à tous |
 
 ### Réglages

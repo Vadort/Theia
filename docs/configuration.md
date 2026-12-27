@@ -83,6 +83,7 @@ Les secrets ont leur propre procédure ([installation.md](installation.md#secret
 | `DB_POOL_TIMEOUT` | `10` | attente (s) d'une connexion libre |
 | `POSTGRES_MAX_CONNECTIONS` | `200` | doit dépasser « processus × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) » ; l'installation Swarm le vérifie |
 | `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE` | `128MB`, `4GB` | mémoire ; calculée par `scripts/install.sh --pg-memory` |
+| `POSTGRES_WAL_KEEP` | `2GB` | Swarm : journaux gardés au plus pour une réplique coupée ; au-delà, elle est recopiée en entier |
 | `POSTGRES_REPLICA` | `auto` | Swarm : réplique sur un worker ; `off` : sans ([deployment.md](deployment.md#réplique-de-postgresql)) |
 | `DB_REPLICA_HOST` | — | posé par `scripts/swarm.sh deploy` : ne pas le régler |
 | `DB_BACKUP_HOST_ROOT` | `/srv/DB_PGSQL` | dossier des sauvegardes locales (sous-dossier `BACKUP`) |
@@ -205,6 +206,7 @@ Voir [workflows.md](workflows.md#réglages).
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `TRANSCODER_CPUS`, `TRANSCODER_MEMORY` | 2 (Swarm : 1), 1536M | ne pas descendre la mémoire sous cette valeur |
+| `INGEST_CPUS`, `INGEST_MEMORY` | `1`, `512M` ; avec MXL : `4`, `2G` | réception des directs |
 | `INDEXER_CPUS`, `INDEXER_MEMORY` | `0.5`, `256m` |  |
 | `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | `0.25`, `384M` |  |
 | `DB_BACKUP_CPUS`, `DB_BACKUP_MEMORY` | `0.5`, `256M` |  |
