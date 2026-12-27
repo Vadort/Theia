@@ -126,7 +126,7 @@ class Tour:
         self.check(r["status"] == "succeeded", f"job {r['status']} : {(bad or {}).get('label')} — {str((bad or {}).get('error'))[:200]}")
         return r
 
-    def run(self, name, bricks, asset_id, ports=None, urgent=True):
+    def run(self, name, bricks, asset_id, ports=None, urgent=True, keep=0):
         """Chaîne de briques lancée sur un média ; `ports` : sorties à relier pour les briques qui en ont plusieurs."""
         nodes = [("t", "manual", {}), *((f"b{n}", b, p) for n, (b, p) in enumerate(bricks, 1)), ("e", "end", {"outcome": "success"})]
         edges = [("t", "out", "b1")]
@@ -138,6 +138,9 @@ class Tour:
             if urgent:
                 self.call("PATCH", f"/workflow-runs/{r['id']}", {"priority": "urgent"})
             r = self.finished(r["id"])
+            limit = time.monotonic() + keep                    # le résultat reste visible avant d'être effacé
+            while time.monotonic() < limit and not self.e["stop"]():
+                time.sleep(2)
             return " | ".join(str((s.get("output") or {}).get("message") or "")[:90] for s in r["steps"] if s["brick"] not in ("manual", "end"))
         finally:
             self.drop_workflow(w["id"])
@@ -451,10 +454,16 @@ class Tour:
         target = self.e["target"]()
         if not target:
             raise Skipped("pas de destination SFTP de test (--wf-masters)")
-        a = self.ready(self.upload("LOADTEST workflow archive", self.e["clip"]())["id"], proxy=True)
-        with open(self.e["clip"](), "rb") as f:
+        show = self.e.get("show") or 0
+        path = self.e["big"]() if show else self.e["clip"]()
+        a = self.ready(self.upload("LOADTEST ARCHIVAGE À VOIR" if show else "LOADTEST workflow archive", path)["id"], proxy=True)
+        with open(path, "rb") as f:
             want = hashlib.sha256(f.read()).hexdigest()
         verify = ("media.checksum", {"source": "original", "algo": "sha256", "mode": "verify", "expected": want})
+        if show:                                               # --feature-show N : un seul workflow, qu'on a le temps de regarder
+            self.e["log"](f"À VOIR : workflow « LOADTEST ARCHIVAGE À VOIR » lancé, média {a.get('code')}, {show} s archivé puis {show} s restauré")
+            return self.run("ARCHIVAGE À VOIR", [verify, ("asset.archive", {"mode": "remote", "target_id": target, "subdir": "{date}"}), ("wait", {"seconds": show}),
+                                                 ("asset.restore", {"keep_archive": False}), verify], a["id"], urgent=False, keep=show)
         t = time.monotonic()
         out = self.run("archivage", [verify, ("asset.archive", {"mode": "remote", "target_id": target, "subdir": "{date}"})], a["id"], urgent=False)
         state = self.call("GET", f"/assets/{a['id']}/archive")

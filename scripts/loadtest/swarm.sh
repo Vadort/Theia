@@ -19,7 +19,7 @@
 #   --wf-cases EXPRESSION : seulement ces cas, un tour (ex. "livrer|Teletext").
 # - --features N : « tour des fonctions » toutes les N secondes (features.py) : droits, groupes, jetons, versions, archivage,
 #   validation, déclencheurs, script, OCR… chaque résultat est vérifié.
-#   --feature-cases EXPRESSION : seulement ces contrôles, un tour (ex. "archivage").
+#   --feature-cases EXPRESSION : seulement ces contrôles, un tour (ex. "archivage"). --feature-show N : archivage par un workflow, N secondes pour regarder.
 # - --streams rtmp,rtmps,rendezvous : flux continus de plus, à côté des --ingests SRT (RTMP, RTMPS, SRT en rendez-vous) ; émis de ce
 #   poste sans encodage (clip préparé une fois sur le worker, puis en boucle).
 # - --media-dir DOSSIER : médias de test déjà générés (loadtest-001.mp4…), réutilisés tels quels et jamais supprimés.
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --long-media) LONG=$2; shift ;; --media-mix) MIX=$2; shift ;; --upload-span) UPSPAN=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --features) FEATURES=$2; shift ;; --feature-cases) FEATURE_CASES=$2; shift ;; --streams) STREAMS=$2; shift ;; --media-dir) MEDIA_DIR=$2; shift ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;; --wf-masters) WF_MASTERS=1 ;; --features) FEATURES=$2; shift ;; --feature-cases) FEATURE_CASES=$2; shift ;; --feature-show) FEATURE_SHOW=$2; shift ;; --streams) STREAMS=$2; shift ;; --media-dir) MEDIA_DIR=$2; shift ;; --wf-teletext) WF_TELETEXT=$2; shift ;; --wf-cases) WF_CASES=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -261,6 +261,7 @@ SCEN+=(--long-media "${LONG:-0}" --upload-span "${UPSPAN:-0}")
 [ -n "${STREAMS:-}" ] && SCEN+=(--streams "$STREAMS" --stream-peer "$SELF_ADDR")
 [ "${FEATURES:-0}" -gt 0 ] && SCEN+=(--features "$FEATURES")
 [ -z "${FEATURE_CASES:-}" ] || SCEN+=(--feature-cases "$FEATURE_CASES")
+[ -z "${FEATURE_SHOW:-}" ] || SCEN+=(--feature-show "$FEATURE_SHOW")
 SFTP_PW=""
 if [ -n "${WF_MASTERS:-}" ]; then
   SFTP_PW=$(python3 -c "import secrets; print(secrets.token_hex(16))")

@@ -69,6 +69,7 @@ P.add_argument("--wf-sftp", default="", help="HÔTE:PORT d'un serveur SFTP de te
 P.add_argument("--wf-teletext", default="", help="FICHIER[,PAGE] : MPEG-TS avec sous-titres Teletext, pour leur extraction")
 P.add_argument("--features", type=int, default=0, help="tour des fonctions (features.py) : un tour toutes les N secondes, 0 : aucun")
 P.add_argument("--feature-cases", default="", help="--features : seulement les contrôles dont le nom correspond à cette expression, un seul tour")
+P.add_argument("--feature-show", type=int, default=0, help="archivage par un workflow : laisser N secondes pour regarder le média archivé, puis le résultat")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -1328,7 +1329,7 @@ def features_load():
     shorts = [f for f in media_files if media_seconds(f) <= 30] or media_files
     tour = Tour({"client": Client, "admin_pw": ADMIN_PW, "op_pw": OP_PW, "folder": FOLDER, "created": CREATED, "save": save_created, "multipart": multipart,
                  "work": WORK, "stop": lambda: halted() or stopped(), "log": log, "source": lambda: sources[tour.turn % len(sources)]["id"] if sources else None,   # une autre source à chaque tour
-                 "target": sftp_ready, "clip": lambda n=0: shorts[n % len(shorts)]})
+                 "target": sftp_ready, "show": A.feature_show, "big": lambda: max((f for f in media_files if os.path.getsize(f) < 400 * 1024 ** 2), key=os.path.getsize), "clip": lambda n=0: shorts[n % len(shorts)]})
     tour.rows = feature_rows
     begin = time.monotonic()
     while not halted() and not stopped() and (tour.turn == 0 or time.monotonic() < END - 1800):
