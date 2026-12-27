@@ -1,4 +1,4 @@
-# Test de charge de 3 h avec workflows (2026-12-22, version `4ecc29d`)
+# Test de charge de 3 h avec workflows (2026-12-22, version `b02d605`)
 
 Même cluster et même méthode que [le test de 2 h](RESULTS-workflows-2h.md), avec deux fois plus d'utilisateurs.
 Données de test isolées puis supprimées ; médias existants vérifiés intacts.
@@ -20,7 +20,7 @@ scripts/loadtest/swarm.sh --confirm-swarm mam --base https://theia.av --cacert s
 
 ## Résultats
 
-| | 2 h (`a6806ef`), 100 utilisateurs | 3 h (`4ecc29d`), 200 utilisateurs |
+| | 2 h (`e8d1ec8`), 100 utilisateurs | 3 h (`b02d605`), 200 utilisateurs |
 |---|---|---|
 | Jobs de workflow lancés par le test | 145, tous réussis | **202, tous réussis** |
 | Durée d'un job | p50 22 min, p95 32 min | p50 22 min, p95 39 min |

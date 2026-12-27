@@ -19,7 +19,7 @@ charge sur le manager. Données de test isolées (dossier `LOADTEST`, comptes `l
 
 ## Résultats (palier)
 
-| | 1er passage (`d0ce85d`) | 2e passage (`d39f432`, correctif Valkey) |
+| | 1er passage (`4304ee0`) | 2e passage (`cf79967`, correctif Valkey) |
 |---|---|---|
 | Actions / débit | 86 301 / 40,0 req/s | 86 197 / 39,9 req/s |
 | Latence p50 / p95 / p99 | 27 / 101 / 201 ms | 28 / 112 / 207 ms |
@@ -43,11 +43,11 @@ Le cache des droits rangeait une entrée par **version** des droits et par compt
 des files de tâches, des battements de cœur et de la synchronisation de la recherche, jusqu'à la suppression des
 entrées du cache (environ 1 h 15).
 
-Correctif `d39f432` : **une entrée par compte** (`mam:rights:{compte}`, version dans la valeur, réécrite à chaque
+Correctif `cf79967` : **une entrée par compte** (`mam:rights:{compte}`, version dans la valeur, réécrite à chaque
 recalcul, 15 min, 1 Mo au plus). Mémoire bornée par le nombre de comptes ; 2e passage : 10 entrées au plus,
 Valkey sous 3,2 Mo. Test : `tests/test_rights_cache.py::test_valkey_memory_is_bounded_one_entry_per_account`.
 
-## 3e passage : 15 dossiers et recherches par métadonnées (2026-12-20, `8b22aa5`)
+## 3e passage : 15 dossiers et recherches par métadonnées (2026-12-20, `d5f0e6f`)
 
 Même scénario, avec `--folders 15` : « LOADTEST » et 14 rubriques (Actualités, Sport, Météo…), les 60 médias
 répartis entre elles, chacun décrit à son dépôt (émission, journaliste, lieu, 3 mots-clés, date de tournage,

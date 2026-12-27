@@ -13,7 +13,7 @@ signalées comme telles et ne sont pas des résultats mesurés.
 |---|---|---|
 | Machine | VM Hyper-V, **6 vCPU** (hôte Intel i7-8700), **9,6 Go** de RAM, disque virtuel 65 Go (14 Go libres au départ) | Intel i7-9700F 8 cœurs, 31 Go, NVMe |
 | Système | Ubuntu 24.04.4, Docker 29.1.3 | CachyOS, Python 3.14, FFmpeg 9.1 (SRT) |
-| Theia | commit `d01b4f4`, pile complète (21 conteneurs : application, supervision, logs) ; API : **un processus uvicorn** ; `FFMPEG_MAX_CONTAINERS=2`, transcodage sur CPU (pas de GPU) | — |
+| Theia | commit `2a526bb`, pile complète (21 conteneurs : application, supervision, logs) ; API : **un processus uvicorn** ; `FFMPEG_MAX_CONTAINERS=2`, transcodage sur CPU (pas de GPU) | — |
 | Réseau | même réseau local (latence ping ≈ 0,7 ms) | |
 
 Charge réelle pendant le test : 1 session utilisateur active dans les 30 minutes précédentes ; 21 médias existants.
@@ -215,7 +215,7 @@ agrégation des métriques entre deux processus, fichiers de déploiement), conf
 **Non mesuré** : l'effet réel sur le serveur. Il faut déployer puis relancer `prod.sh` dans les mêmes conditions
 pour obtenir les chiffres avant/après ; aucune amélioration n'est annoncée comme mesurée d'ici là.
 
-## Après optimisation — mesure du 2026-12-02, mêmes conditions (commit `4b195d4` déployé)
+## Après optimisation — mesure du 2026-12-02, mêmes conditions (commit `53ed06b` déployé)
 
 Même scénario (50 utilisateurs, 20 médias, 2 ingest SRT, montée 120 s, palier 360 s, arrêt 60 s), même serveur,
 même générateur. Configuration déployée : `FFMPEG_MAX_CONTAINERS=4`, quota des proxys en direct, priorités, API à

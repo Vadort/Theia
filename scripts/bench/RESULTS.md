@@ -6,7 +6,7 @@ pendant que Theia de production tournait sur la même machine (il est resté dis
 5 à 15 ms pendant les mesures). Les chiffres absolus dépendent de cette charge ; la comparaison avant/après
 est faite dans les mêmes conditions, sur les mêmes données.
 
-- **Avant** : commit `d70ca2d` (image `mam-bench:before`).
+- **Avant** : commit `a038bad` (image `mam-bench:before`).
 - **Après** : ce commit (images `runtime` pour l'API, `media` pour l'indexation).
 - **Données** (`seed.py`, fictives) : 10 000 médias, 17 048 dérivés, 42 dossiers (droits hérités et une
   exception « Interdit »), 200 enregistrements d'ingest ; index Elasticsearch reconstruit.

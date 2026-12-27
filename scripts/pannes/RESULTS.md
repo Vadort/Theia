@@ -36,7 +36,7 @@ cinquième, déposé plus tard. Celles d'environ 250 s viennent de tâches inter
 reprend dans un second fichier. Ingest tué 10 s : 22 s puis 11 s ; API et ingest tués 20 s : 12 s puis 13 s. Ce qui est émis pendant
 la panne et la reconnexion est perdu.
 
-## Avant les corrections (version `efa1221`)
+## Avant les corrections (version `3c657de`)
 
 | Panne | Médias finis | Cause |
 |---|---|---|

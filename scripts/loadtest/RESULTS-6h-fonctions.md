@@ -1,4 +1,4 @@
-# Test de charge de 6 h : 50 utilisateurs, 4 flux, tour des fonctions (2026-12-27, version `7a612ba`)
+# Test de charge de 6 h : 50 utilisateurs, 4 flux, tour des fonctions (2026-12-27, version `4c07cc5`)
 
 Pile Swarm de développement (manager portable, worker 4 cœurs et GTX 1050 Ti). 40 utilisateurs en consultation, 10 qui écrivent,
 150 médias déposés de 10 s à 30 min, 8 workflows à la fois, 4 enregistrements continus (SRT, SRT en rendez-vous, RTMP, RTMPS).

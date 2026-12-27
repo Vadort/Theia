@@ -30,7 +30,7 @@ Dans tous les cas, la pile, ses volumes et ses fichiers sont supprimés, et ce n
 
 ## Mesures — test de rupture (paliers de +50 utilisateurs par minute)
 
-### Avant correctif (code `ff40066`)
+### Avant correctif (code `3e14425`)
 
 | Utilisateurs | Req/s | p50 (ms) | p95 (ms) | p99 (ms) | Erreurs | CPU API (moy. / max) | Mémoire API (max) |
 |---:|---:|---:|---:|---:|---:|---:|---:|

@@ -1,7 +1,7 @@
-# Troisième test de charge de 5 h : sans subclips (2026-12-25, version `0c8b351`)
+# Troisième test de charge de 5 h : sans subclips (2026-12-25, version `b88c9af`)
 
-Même cluster, mêmes médias et même méthode que le [premier](RESULTS-5h.md) (version `3a3f20b`) et le
-[deuxième](RESULTS-5h-proxys.md) (version `51c8cc4`). Données de test supprimées à la fin ; les 43 médias existants vérifiés intacts.
+Même cluster, mêmes médias et même méthode que le [premier](RESULTS-5h.md) (version `4e43489`) et le
+[deuxième](RESULTS-5h-proxys.md) (version `87b22a5`). Données de test supprimées à la fin ; les 43 médias existants vérifiés intacts.
 
 ## Ce qui n'est pas identique
 

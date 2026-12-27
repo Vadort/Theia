@@ -1,4 +1,4 @@
-# Test avec des vidéos de 30 minutes (2026-12-23, version `bdbb06b`)
+# Test avec des vidéos de 30 minutes (2026-12-23, version `ff47a86`)
 
 Quatre vidéos de 30 min (720p) déposées en même temps, un workflow complet de 31 briques chacune : mesure des passages
 regroupés ([workflows.md](../../docs/workflows.md#passages-regroupés)). Matériel de développement : manager portable,
@@ -10,7 +10,7 @@ scripts/loadtest/swarm.sh --confirm-swarm mam --base https://theia.av --cacert s
   --think 3,15 --ramp 20 --steady 460 --down 20 --budget-gb 80 --min-free-gb 10
 ```
 
-| | `cebdb62`, rien de regroupé | `bdbb06b`, regroupé | Écart |
+| | `c99e695`, rien de regroupé | `ff47a86`, regroupé | Écart |
 |---|---|---|---|
 | Workflows réussis | 4 sur 4 | 4 sur 4 | |
 | Durée d'un workflow (moyenne) | 53 min | **41 min** | −24 % |
@@ -21,7 +21,7 @@ scripts/loadtest/swarm.sh --confirm-swarm mam --base https://theia.av --cacert s
 | Requêtes au palier (p95) | 29 ms | 31 ms | |
 
 - Aucun passage regroupé n'a dû être refait séparément ; aucune erreur HTTP.
-- Dans `cebdb62`, le regroupement existait mais ne se déclenchait pas dans ce workflow (corrigé par `bdbb06b`) : c'est donc
+- Dans `c99e695`, le regroupement existait mais ne se déclenchait pas dans ce workflow (corrigé par `ff47a86`) : c'est donc
   la même version, sans regroupement.
 - Une seule mesure de chaque côté. Sans regroupement, trois versions précédentes ont donné 48 à 64 min par workflow.
 - La quatrième vidéo a attendu 21 min avant son premier traitement : les 4 places servent d'abord les workflows les plus

@@ -22,7 +22,7 @@ scripts/loadtest/swarm.sh --confirm-swarm mam --base https://theia.av --cacert s
 
 ## Résultats
 
-| | 1er passage (`62dad8d`) | 2e passage, après correctifs (`a6806ef`) |
+| | 1er passage (`d733f4c`) | 2e passage, après correctifs (`e8d1ec8`) |
 |---|---|---|
 | Durée | arrêté à 1 h 47 (garde-fou disque : budget de 15 Go dépassé par les données du test) | 2 h complètes |
 | Jobs de workflow | 83 lancés : 50 réussis, **8 en échec**, 25 arrêtés en fin de test | **145 lancés, 145 réussis** |
@@ -48,7 +48,7 @@ supprimés par le moteur dans les 10 min suivant la suppression des exécutions.
 4. Pendant ces quelques secondes, 8 jobs ont consommé leurs 3 tentatives d'un coup (« lanceur injoignable »).
 5. Un proxy en direct relancé repartait de 0 segment en base : segments déjà publiés orphelins.
 
-## Correctifs (commit `a6806ef`)
+## Correctifs (commit `e8d1ec8`)
 
 - Swarm : transcoder 1 Go par défaut (comme en Compose).
 - Lanceur : appels Docker courts limités à 30 s, connexion Docker propre à chaque flux de job, verrou attendu 30 s
@@ -56,7 +56,7 @@ supprimés par le moteur dans les 10 min suivant la suppression des exécutions.
 - Transcoder : lanceur injoignable ou 503 = attente sans consommer les tentatives (jobs de workflow, dérivés).
 - Proxy en direct : objets supprimés d'après le dossier `live/<id>/` du stockage.
 
-Ensuite (commit `21988a6`) : journaux Docker bornés à 3 × 50 Mo par conteneur (aucune rotation auparavant).
+Ensuite (commit `cc1a87b`) : journaux Docker bornés à 3 × 50 Mo par conteneur (aucune rotation auparavant).
 
 ## Lecture
 

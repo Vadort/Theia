@@ -1,4 +1,4 @@
-# Test de charge de 5 h avec workflows, longs médias et ingests (2026-12-24, version `3a3f20b`)
+# Test de charge de 5 h avec workflows, longs médias et ingests (2026-12-24, version `4e43489`)
 
 Même cluster et même méthode que [le test de 3 h](RESULTS-workflows-3h.md). Données de test isolées puis supprimées ;
 les 29 médias existants vérifiés intacts, stockage objet identique à l'octet près.

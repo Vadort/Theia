@@ -1,6 +1,6 @@
-# Second test de charge de 5 h : proxys prioritaires (2026-12-25, version `51c8cc4`)
+# Second test de charge de 5 h : proxys prioritaires (2026-12-25, version `87b22a5`)
 
-Même cluster, mêmes réglages et même méthode que [le premier test de 5 h](RESULTS-5h.md) (version `3a3f20b`, la veille).
+Même cluster, mêmes réglages et même méthode que [le premier test de 5 h](RESULTS-5h.md) (version `4e43489`, la veille).
 Données de test supprimées à la fin ; les 43 médias existants vérifiés intacts.
 
 ## Ce qui n'est pas identique
