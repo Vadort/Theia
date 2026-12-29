@@ -74,7 +74,7 @@ export function progressText(job) {
   return job.progress ? `Interrompu à ${job.progress} %` : '—';
 }
 
-/** Colonne « Worker » : seulement si un job affiché en a un (plusieurs serveurs). Fonction pure (testée). */
+/** Colonne « Worker » : seulement si un job affiché en a un (jobs faits avant la migration 0066 : aucun). Fonction pure (testée). */
 export const showNode = (items) => items.some((j) => j.node);
 const nodeCell = (j) => h('td', {}, j.node ? h('span', { class: 'mono' }, j.node) : '—');
 

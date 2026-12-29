@@ -196,7 +196,7 @@ class Derivative(Base):
     # Mode d'encodage du job (proxy, pivot) : {"mode": "nvenc" | "cpu" | "none", "label", "reason", "fallback"} ;
     # « NVENC (NVIDIA) » ou « mode actuel (sans NVIDIA) », voir mam.transcoder.nvenc.
     encoder: Mapped[dict | None] = mapped_column(JSON)
-    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE) ; NULL : un seul serveur
+    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE ; « local » en Compose)
     error: Mapped[str | None] = mapped_column(Text)
     # Retiré de la page Jobs (« Supprimer le job ») : rien n'est détruit ; une tâche encore en file est ignorée par le
     # worker. Remis à NULL par toute nouvelle demande (relance, régénération, réindexation, pivot).
@@ -805,7 +805,7 @@ class SendJob(Base):
     forced_from: Mapped[uuid.UUID | None] = mapped_column()        # envoi en échec à l'origine d'un envoi « pivot »
     mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode | pivot
     qc: Mapped[dict | None] = mapped_column(JSON)                  # rapport de conformité (mam.pad.report)
-    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE) ; NULL : un seul serveur
+    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE ; « local » en Compose)
     error: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1200,7 +1200,7 @@ class WorkflowMediaJob(Base):
     result: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE) ; NULL : un seul serveur
+    node: Mapped[str | None] = mapped_column(String(128))          # worker du dernier essai (MAM_NODE ; « local » en Compose)
     # Fichiers de travail (clés « workflow/… » du stockage objet) supprimés : nettoyage après JOBS_RETENTION_DAYS.
     cleaned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Média supprimé : fichiers de travail supprimés dès la fin du job, sans attendre la rétention.

@@ -1016,7 +1016,7 @@ class MediaRunner:
                                                                     WorkflowMediaJob.status == "pending",
                                                                     WorkflowMediaJob.attempts == job.attempts).values(
                     status="processing", attempts=WorkflowMediaJob.attempts + 1, started_at=utcnow(),
-                    node=get_settings().mam_node or None,
+                    node=get_settings().mam_node or "local",
                     heartbeat_at=utcnow(), retry_at=None, progress=0, detail="démarrage", error=None)
                     .execution_options(synchronize_session=False)).rowcount
                 db.commit()

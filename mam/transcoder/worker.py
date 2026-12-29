@@ -195,7 +195,7 @@ class Transcoder:
                 log.info("tâche de dérivé ignorée : job supprimé de la page Jobs", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
                 return
             deriv.status = DerivativeStatus.PROCESSING
-            deriv.node = get_settings().mam_node or None
+            deriv.node = get_settings().mam_node or "local"
             deriv.attempts += 1
             deriv.error = None
             deriv.progress = 0
@@ -312,7 +312,7 @@ class Transcoder:
                 self._drop_orphan(db, key, str(asset_id), DerivativeKind.WAVEFORM)
                 return True
             deriv.status, deriv.error, deriv.progress, deriv.waiting = DerivativeStatus.READY, None, 100, False
-            deriv.node = get_settings().mam_node or None
+            deriv.node = get_settings().mam_node or "local"
             deriv.size_bytes = len(body)
             db.commit()
         except Exception:
@@ -400,7 +400,7 @@ class Transcoder:
             deriv.format, deriv.profile, deriv.uses_original = prof.extension, prof.id, False
             deriv.decision, deriv.encoder = None, None
             deriv.status, deriv.error, deriv.progress = DerivativeStatus.PROCESSING, None, 0
-            deriv.node = get_settings().mam_node or None
+            deriv.node = get_settings().mam_node or "local"
             deriv.attempts += 1
             deriv.waiting = False
             db.commit()

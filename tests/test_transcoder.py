@@ -638,13 +638,14 @@ def test_real_ffmpeg_waveform(env, tmp_path):
     assert max(left[23:]) <= -60                             # silence final
 
 
-def test_worker_that_did_the_job_is_recorded(env, monkeypatch):
+@pytest.mark.parametrize("name, shown", [("worker-1", "worker-1"), ("", "local")])      # Compose : pas de nom de nœud
+def test_worker_that_did_the_job_is_recorded(env, monkeypatch, name, shown):
     Session, queue = env
     asset_id = add_asset(Session)
-    monkeypatch.setenv("MAM_NODE", "worker-1")
+    monkeypatch.setenv("MAM_NODE", name)
     run_one(make(env, ffmpeg=fake_ffmpeg()), queue, "thumbnail", asset_id)
     [d] = derivatives(Session)
-    assert d.status is DerivativeStatus.READY and d.node == "worker-1"
+    assert d.status is DerivativeStatus.READY and d.node == shown
 
 
 def test_full_launcher_makes_the_task_wait_for_a_place_without_using_its_attempts(env):
