@@ -78,7 +78,11 @@ swarm_install() {
     local hip; for hip in ${host_ips//,/ }; do verify_urls+=("https://$hip"); done
   fi
   # Données Compose en service : la migration (sauvegarde, arrêt) est une décision explicite, jamais automatique.
-  if docker ps -q --filter label=com.docker.compose.project=mam | grep -q .; then
+  # Le service de montage (SMB / NFS) d'un nœud Swarm tourne lui aussi avec Compose, dans le projet « mam »
+  # (deploy/swarm/node/storage-mounter.yml) : seul, il n'est pas une pile Compose à migrer.
+  local compose_up
+  compose_up=$(docker ps --filter label=com.docker.compose.project=mam --format '{{.Label "com.docker.compose.service"}}')
+  if grep -qvxE '(storage-)?mounter|' <<< "$compose_up"; then
     die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, « Migrer depuis Compose ») : scripts/backup.sh --with-media, \
 puis docker compose down (sans -v : volumes conservés), puis relancer scripts/install.sh --swarm (secrets repris du .env)."
   fi

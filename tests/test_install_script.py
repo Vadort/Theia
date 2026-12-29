@@ -52,7 +52,7 @@ case "$*" in
   "stack ls"*) [ -n "${FAKE_STACK:-}" ] && echo mam; exit 0 ;;
   "node inspect self"*) echo node1; exit 0 ;;
   "service ps "*) echo "Complete 1 second ago"; exit 0 ;;
-  "ps -q --filter label=com.docker.compose.project=mam") [ -n "${FAKE_COMPOSE_UP:-}" ] && echo abc123; exit 0 ;;
+  "ps --filter label=com.docker.compose.project=mam --format "*) [ -n "${FAKE_COMPOSE_UP:-}" ] && for x in $FAKE_COMPOSE_UP; do echo "$x"; done; exit 0 ;;
 esac
 case "$1 $2" in
   "info "*|"info") [ "$1" = info ] && { [ "${2:-}" = --format ] && echo /var/lib/docker; exit 0; } ;;
@@ -1236,13 +1236,19 @@ def test_swarm_warns_when_postgres_connections_may_run_out(repo, tmp_path):
     ({"FAKE_SWARM": "inactive false 0"}, ["--swarm"], "aucun cluster Swarm actif"),
     ({"FAKE_SWARM": "active false 3"}, ["--swarm"], "pas un manager"),
     ({"FAKE_STACK": "1"}, ["--yes"], "déjà déployée"),
-    ({"FAKE_COMPOSE_UP": "1"}, ["--swarm", "--yes"], "pile Compose « mam » tourne encore"),
+    ({"FAKE_COMPOSE_UP": "postgres api mounter"}, ["--swarm", "--yes"], "pile Compose « mam » tourne encore"),
     ({"FAKE_SWARM": "active true 3"}, ["--swarm", "--yes"], "sans étiquettes complètes"),
     ({}, ["--swarm", "--replicas", "9"], "--replicas : 1 à 8"),
 ])
 def test_swarm_guards(repo, tmp_path, extra, args, why):
     r = run_swarm(repo, tmp_path, *args, "--storage-root", str(tmp_path / "st"), **extra)
     assert r.returncode != 0 and why in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_swarm_rerun_ignores_node_mounter(repo, tmp_path):
+    """Relance en Swarm : le service de montage du nœud (Compose, projet « mam ») n'est pas une pile Compose à migrer."""
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--no-build", "--storage-root", str(tmp_path / "st"), FAKE_COMPOSE_UP="mounter")
+    assert r.returncode == 0 and "tourne encore" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 def test_compose_option_skips_swarm_question(repo, tmp_path):
