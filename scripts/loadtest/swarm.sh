@@ -67,7 +67,7 @@ TAG=$(docker service inspect mam_indexer --format '{{.Spec.TaskTemplate.Containe
 GEN_IMAGE=$TAG
 docker image inspect "$GEN_IMAGE" >/dev/null 2>&1 || die "image $GEN_IMAGE absente de ce nœud"
 INGEST_NODE=$(docker node ls -q | while read -r n; do
-  [ "$(docker node inspect "$n" --format '{{index .Spec.Labels "mam.ingest"}}')" = true ] && docker node inspect "$n" --format '{{.Status.Addr}}'; done | head -1)
+  if [ "$(docker node inspect "$n" --format '{{index .Spec.Labels "mam.ingest"}}')" = true ]; then docker node inspect "$n" --format '{{.Status.Addr}}'; fi; done | head -1)
 [ -n "$INGEST_NODE" ] || die "aucun nœud étiqueté mam.ingest"
 SELF_ADDR=$(docker info --format '{{.Swarm.NodeAddr}}')
 WORKER=""; [ "$INGEST_NODE" != "$SELF_ADDR" ] && WORKER=$(grep -hE '^MAM_WORKERS=' deploy/swarm/*.override.env 2>/dev/null | head -1 | cut -d= -f2 | tr -d '"' | cut -d' ' -f1)
