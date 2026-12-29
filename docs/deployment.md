@@ -78,6 +78,52 @@ nvidia-smi                      # doit lister la carte
 
 Le script installe ensuite la prise en charge par Docker, après accord. Sans carte, le worker travaille sur son processeur.
 
+**Carte ancienne (Pascal : Quadro P4000, GTX 10xx)** : pilote **580** au plus, sans `-open`. Les versions 590 et suivantes ne la gèrent plus.
+Sur Ubuntu Server :
+
+```bash
+sudo apt install linux-headers-generic nvidia-headless-580-server nvidia-utils-580-server libnvidia-encode-580-server
+sudo reboot
+```
+
+<details>
+<summary><code>nvidia-smi</code> ne joint pas le pilote</summary>
+
+```bash
+lspci -nnk | grep -iA3 nvidia   # rien : carte non vue ; dans une VM, l'attribuer (passthrough PCI)
+sudo dkms status                # attendu : nvidia…, noyau de « uname -r », installed
+sudo modprobe nvidia            # « Key was rejected by service » : Secure Boot, à désactiver
+```
+
+Pilote installé mais pas encore chargé : redémarrer le worker.
+
+</details>
+
+<details>
+<summary>Le script affiche « GPU NVIDIA : sur WORKER : installer nvidia-container-toolkit… »</summary>
+
+La prise en charge par Docker n'a pas pu être installée. `nvidia-smi` doit déjà répondre. **Sur le worker** (Debian, Ubuntu) :
+
+```bash
+sudo apt install -y curl gnupg
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+  | sudo gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+  | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt update && sudo apt install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi   # doit lister la carte
+```
+
+Arch : `sudo pacman -S nvidia-container-toolkit`, puis les trois dernières commandes.
+
+Relancer ensuite `scripts/install.sh --swarm` **sur le manager**, avec la liste complète des `--worker` : lui seul active la carte dans Theia et
+l'essaie. Configuration, secrets et données sont conservés.
+
+</details>
+
 ### 3. Pare-feu avec ufw
 
 `scripts/firewall.sh` pose quelques questions, montre les règles, puis attend « oui ». `--dry-run` les affiche seulement.

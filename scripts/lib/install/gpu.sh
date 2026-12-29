@@ -62,7 +62,7 @@ worker_gpu() {  # worker_gpu USER@HÔTE : détection, puis installation du toolk
   if ! nv=$(wsh_to "$w" 'command -v nvidia-smi >/dev/null && timeout 20 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | head -n1' 2>/dev/null) || [ -z "$nv" ]; then
     if wsh_to "$w" 'for d in /sys/bus/pci/devices/*; do [ "$(cat $d/vendor 2>/dev/null)" = 0x10de ] && case "$(cat $d/class 2>/dev/null)" in 0x03*) exit 0;; esac; done; exit 1' 2>/dev/null; then
       warn "$w : carte NVIDIA présente mais pilote absent ou en erreur (nvidia-smi) : transcodage CPU sur ce worker."
-      MANUAL+=("GPU NVIDIA du worker $w : installer/réparer le pilote (nvidia-smi doit lister la carte), puis relancer scripts/install.sh --swarm.")
+      MANUAL+=("GPU NVIDIA du worker $w : installer/réparer le pilote (nvidia-smi doit lister la carte), puis relancer scripts/install.sh --swarm (docs/deployment.md, « Carte NVIDIA »).")
     else ok "$w : aucun GPU NVIDIA : transcodage CPU (libx264)"; fi
     return 0
   fi
@@ -70,7 +70,7 @@ worker_gpu() {  # worker_gpu USER@HÔTE : détection, puis installation du toolk
   if wsh_to "$w" "command -v nvidia-ctk >/dev/null && docker info --format '{{json .Runtimes}}' | grep -q '\"nvidia\"'" 2>/dev/null; then
     ok "$w : NVIDIA Container Toolkit déjà configuré dans Docker (rien à faire)"; WORKER_GPU_READY+=("$w"); return 0
   fi
-  local fix="sur $w : installer nvidia-container-toolkit, sudo nvidia-ctk runtime configure --runtime=docker, sudo systemctl restart docker, puis relancer scripts/install.sh --swarm"
+  local fix="sur $w : installer nvidia-container-toolkit, sudo nvidia-ctk runtime configure --runtime=docker, sudo systemctl restart docker, puis relancer scripts/install.sh --swarm (commandes complètes : docs/deployment.md, « Carte NVIDIA »)"
   # sudo sur le worker : sans mot de passe (sudo -n) ou saisi dans une session SSH interactive (-t, terminal requis).
   if ! wsh_to "$w" '[ "$(id -u)" = 0 ] || sudo -n true' >/dev/null 2>&1; then
     [ -t 0 ] && [ -t 1 ] || { warn "$w : toolkit absent, sudo du worker demande un mot de passe (terminal requis) : transcodage CPU."; MANUAL+=("GPU NVIDIA : $fix."); return 0; }
