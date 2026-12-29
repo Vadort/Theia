@@ -115,6 +115,7 @@ class SendOut(BaseModel):
     priority: Priority | None = Field(None, description="priorité : urgent | high | medium | null (aucune)")
     can_prioritize: bool = Field(False, description="priorité modifiable : envoi non terminé et droits de relance")
     attempts: int
+    node: str | None = Field(None, description="worker du dernier essai ; null : en attente, un seul serveur, ou envoi antérieur")
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -156,6 +157,7 @@ def _out(db: Session, job: SendJob, rights=None) -> SendOut:
                    overwrite=job.overwrite, status=job.status, status_label=STATUS_LABELS.get(job.status, job.status),
                    detail=job.detail, source=job.source, source_label=job.source_label, bytes_total=job.bytes_total,
                    bytes_done=job.bytes_done or 0, progress=progress, mode=job.mode, qc=job.qc, error=job.error, attempts=job.attempts,
+                   node=None if job.status == "pending" else job.node,
                    created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
                    can_retry=job.status == "failed", priority=name_of(job.priority),
                    can_prioritize=rights is not None and asset is not None and job.status != "done"

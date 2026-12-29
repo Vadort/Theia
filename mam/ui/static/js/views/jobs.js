@@ -74,6 +74,10 @@ export function progressText(job) {
   return job.progress ? `Interrompu à ${job.progress} %` : '—';
 }
 
+/** Colonne « Worker » : seulement si un job affiché en a un (plusieurs serveurs). Fonction pure (testée). */
+export const showNode = (items) => items.some((j) => j.node);
+const nodeCell = (j) => h('td', {}, j.node ? h('span', { class: 'mono' }, j.node) : '—');
+
 export { jobsBadge, mergeCounts } from '../jobs-count.js';
 
 /** Jobs relançables d'une page (échec + droit de modification). Fonction pure (testée). */
@@ -190,7 +194,7 @@ export async function render({ api, params, main, signal, navigate }) {
       ] });
   };
 
-  const row = (job) => {
+  const row = (job, withNode) => {
     const actions = job.can_retry
       ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => retry(job, e.currentTarget) }, icon('retry', { size: 15 }), 'Relancer')
       : job.status === 'failed' ? h('span', { class: 'help' }, 'Droit de modification requis') : '—';
@@ -212,6 +216,7 @@ export async function render({ api, params, main, signal, navigate }) {
       h('td', {}, priorityControl({ value: job.priority, editable: job.can_prioritize, what: `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,
         save: (v) => savePriority(api.setJobPriority, job.id, v) })),
       h('td', {}, progress),
+      withNode ? nodeCell(job) : null,
       h('td', { class: 'num' }, String(job.attempts)),
       h('td', {}, error),
       h('td', {}, h('time', { datetime: job.updated_at, title: formatDate(job.updated_at) }, formatRelative(job.updated_at))),
@@ -295,6 +300,7 @@ export async function render({ api, params, main, signal, navigate }) {
         : stateBox({ kind: 'empty', title: 'Aucun job', message: 'Les jobs apparaissent après le dépôt d’une vidéo ou d’une image, dans les dossiers que vous pouvez consulter.' }));
     } else {
       const failed = retryable(data.items);
+      const withNode = showNode(data.items);
       jobSelection.start(selectable(data.items));
       const bulk = failed.length > 1 ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'retry-all',
         onclick: async (e) => {
@@ -320,9 +326,9 @@ export async function render({ api, params, main, signal, navigate }) {
         h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk, canPick() ? jobSelection.button : null)),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
-          h('thead', {}, h('tr', {}, canPick() ? jobSelection.head() : null, ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, canPick() ? jobSelection.head() : null, ['Média', 'Type', 'État', 'Priorité', 'Progression', ...(withNode ? ['Worker'] : []), 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
-          h('tbody', {}, data.items.map(row)))));
+          h('tbody', {}, data.items.map((j) => row(j, withNode))))));
       jobSelection.sync();
       if (info.pages > 1) {
         children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
@@ -437,8 +443,8 @@ export async function render({ api, params, main, signal, navigate }) {
       ] });
   };
 
-  const sendRow = (s) => {
-    const tr = sendRowNode(s);
+  const sendRow = (s, withNode) => {
+    const tr = sendRowNode(s, withNode);
     tr.addEventListener('contextmenu', (e) => { e.preventDefault(); showSendMenu(s, e.clientX, e.clientY, tr); });
     tr.addEventListener('keydown', (e) => {
       if (e.target !== tr) return;
@@ -451,7 +457,7 @@ export async function render({ api, params, main, signal, navigate }) {
     return tr;
   };
 
-  const sendRowNode = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
+  const sendRowNode = (s, withNode) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
     'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}. Touche Menu ou Maj+F10 pour les actions.`, onfocus: () => { focusedId = s.id; } },
     canPick() ? sendSelection.cell(s.id, `envoi de « ${s.asset_title || s.filename} »`) : null,
     h('td', {}, h('a', { href: `#/assets/${s.asset_id}` }, s.asset_title || 'Média supprimé')),
@@ -466,6 +472,7 @@ export async function render({ api, params, main, signal, navigate }) {
       ? h('div', { class: 'job-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
         h('span', {}, `${s.progress} %`)) : null,
       h('div', { class: 'help' }, sendStepText(s))),
+    withNode ? nodeCell(s) : null,
     h('td', {}, s.qc ? [h('span', { class: s.qc.conform ? '' : 'field-error' }, qcSummary(s.qc)),
       h('button', { type: 'button', class: 'btn btn-small btn-quiet report-btn', 'data-report': s.id,
         'aria-label': `Télécharger le rapport de conformité de « ${s.asset_title} » (${s.path})`,
@@ -496,9 +503,9 @@ export async function render({ api, params, main, signal, navigate }) {
         canPick() ? h('div', { class: 'actions' }, sendSelection.button) : null,
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${sends.total} envoi${sends.total > 1 ? 's' : ''}${sends.total > sends.items.length ? ` (les ${sends.items.length} plus utiles affichés : échecs et envois actifs d’abord)` : ''}`),
-          h('thead', {}, h('tr', {}, canPick() ? sendSelection.head() : null, ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, canPick() ? sendSelection.head() : null, ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', ...(showNode(sends.items) ? ['Worker'] : []), 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
-          h('tbody', {}, sends.items.map(sendRow))))]);
+          h('tbody', {}, sends.items.map((s) => sendRow(s, showNode(sends.items))))))]);
 
   const statusSel = h('select', { name: 'status', id: 'f-status' },
     [['', 'Tous les états'], ...STATUS_ORDER.map((s) => [s, statusLabel(s)])].map(([v, l]) => h('option', { value: v, selected: v === filters.status }, l)));

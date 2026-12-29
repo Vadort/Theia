@@ -74,6 +74,17 @@ def test_list_is_limited_to_readable_assets_and_ordered(world):
     assert proxy["can_retry"] is True and proxy["error"].startswith("abandon") and proxy["attempts"] == 2
 
 
+def test_worker_shown_except_while_waiting(world):
+    client, Session, _, ids = world
+    with Session() as s:
+        s.get(Derivative, ids["thumb"]).node = "worker-1"
+        proxy = s.get(Derivative, ids["proxy"])
+        proxy.node, proxy.status = "worker-2", DerivativeStatus.PENDING              # relancé : personne ne l'a encore pris
+        s.commit()
+    items = {i["id"]: i["node"] for i in client.get("/jobs", headers=login(client, "editor@example.org")).json()["items"]}
+    assert items[str(ids["thumb"])] == "worker-1" and items[str(ids["proxy"])] is None
+
+
 def test_reader_cannot_retry_and_admin_sees_everything(world):
     client, _, _, ids = world
     items = client.get("/jobs", headers=login(client, "reader@example.org")).json()["items"]

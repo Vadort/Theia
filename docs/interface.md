@@ -165,6 +165,9 @@ Arborescence et contenu des dossiers.
 
 Vignettes, proxys, formats pivot, envois et jobs de workflow, avec leur état, leur avancement et leur dernière erreur.
 
+Avec Docker Swarm, la colonne **Worker** donne le nœud qui a fait le job (vignettes, proxys, formats pivot, envois). Pour un job de workflow, le worker
+est écrit sur chaque étape de traitement ; après un échec, c'est celui du dernier essai. « — » : job en attente, ou fait avant cette version.
+
 | Action | Droit | Effet |
 |---|---|---|
 | Changer la **priorité** | `edit` et `jobs.retry` | Urgent, Élevé, Moyen ou Aucun ([workflows.md](workflows.md#priorité)) |

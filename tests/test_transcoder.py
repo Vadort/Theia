@@ -638,6 +638,15 @@ def test_real_ffmpeg_waveform(env, tmp_path):
     assert max(left[23:]) <= -60                             # silence final
 
 
+def test_worker_that_did_the_job_is_recorded(env, monkeypatch):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    monkeypatch.setenv("MAM_NODE", "worker-1")
+    run_one(make(env, ffmpeg=fake_ffmpeg()), queue, "thumbnail", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and d.node == "worker-1"
+
+
 def test_full_launcher_makes_the_task_wait_for_a_place_without_using_its_attempts(env):
     """Lanceur plein (429) : la tâche attend une place (vignette, proxy, forme d'onde) au lieu d'épuiser ses 3
     tentatives en une seconde ; au-delà de l'attente maximale, échec passager habituel."""

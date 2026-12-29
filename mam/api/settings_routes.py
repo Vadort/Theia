@@ -113,7 +113,17 @@ class RefreshOut(BaseModel):
     done: bool = Field(True, description="False : un essai n'a pas pu être fait (service en redémarrage, conteneurs occupés)")
 
 
+class NodeAccelOut(BaseModel):
+    node: str = Field(description="nom du worker")
+    online: bool = Field(description="False : ce worker ne répond plus ; ses derniers résultats connus")
+    gpu: GpuOut | None = None
+    opencl: AccelOut | None = None
+    nvenc: AccelOut | None = None
+    resources: ResourcesOut | None = None
+
+
 class AccelStateOut(BaseModel):
+    nodes: list[NodeAccelOut] = Field(default_factory=list, description="état de chaque worker FFmpeg ; les champs ci-dessous sont ceux du dernier qui a publié")
     refresh: RefreshOut | None = Field(None, description="dernier essai demandé et terminé")
     gpu: GpuOut | None = Field(None, description="carte graphique du serveur de transcodage ; None : transcoder pas encore démarré")
     opencl: AccelOut | None = Field(None, description="analyse EBU R 103 sur GPU NVIDIA (OpenCL) ; None : jamais vérifiée")
@@ -141,8 +151,12 @@ def _accel_state(queue: TaskQueue) -> AccelStateOut:
         data = accel.read(queue.r)
     except Exception:
         data = {}
-    gpu = {**data["gpu"], "responding": accel.gpu_responding(data)} if data.get("gpu") else None
-    return AccelStateOut(refresh=data.get("refresh"), gpu=gpu, opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
+
+    def gpu(d: dict) -> dict | None:
+        return {**d["gpu"], "responding": accel.gpu_responding(d)} if d.get("gpu") else None
+    nodes = [NodeAccelOut(node=n["node"], online=n["online"], gpu=gpu(n), opencl=n["opencl"], nvenc=n["nvenc"], resources=n["resources"])
+             for n in data.get("nodes", [])]
+    return AccelStateOut(nodes=nodes, refresh=data.get("refresh"), gpu=gpu(data), opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
                          opencl_enabled=get_settings().ffmpeg_opencl != "off")
 
 

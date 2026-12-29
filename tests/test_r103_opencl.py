@@ -249,6 +249,44 @@ def test_refresh_asked_from_the_interface():
     assert NvencDetector(probe, mode="off").refresh() is True
 
 
+def test_each_worker_shows_its_own_card_and_refresh_waits_for_all():
+    """Deux workers : chacun garde ses résultats ; « Revérifier » n'est terminé que lorsque les deux ont répondu."""
+    import threading
+
+    import fakeredis
+    r = fakeredis.FakeRedis(decode_responses=True)
+    accel.publisher(r, "nvenc", "w1")(NvencStatus(True, "carte 1", 1.0))
+    accel.publisher(r, "nvenc", "w2")(NvencStatus(False, "carte 2", 2.0))
+    accel.publisher(r, "nvenc", "arrete")(NvencStatus(True, "ancien", 0.5))
+    accel.beat(r, "w1")
+    accel.beat(r, "w2")
+    assert [(n["node"], n["online"], n["nvenc"]["reason"]) for n in accel.read(r)["nodes"]] == [
+        ("arrete", False, "ancien"), ("w1", True, "carte 1"), ("w2", True, "carte 2")]
+    token, stop, gate, calls = accel.request_refresh(r), threading.Event(), threading.Event(), []
+
+    def slow():
+        return gate.wait(5) and (calls.append("w2") or True)
+    threads = [threading.Thread(target=accel.serve_refresh, args=(r, [check], stop, 0.01, 0.01, node))
+               for node, check in (("w1", lambda: calls.append("w1") or True), ("w2", slow))]
+    for t in threads:
+        t.start()
+    for _ in range(300):
+        if (accel.read(r)["nodes"][1]["refresh"] or {}).get("id") == token:
+            break
+        stop.wait(0.01)
+    assert accel.read(r)["refresh"] is None and r.get(accel.REFRESH_KEY) == token       # w2 n'a pas répondu
+    gate.set()
+    for _ in range(300):
+        if accel.read(r)["refresh"]:
+            break
+        stop.wait(0.01)
+    stop.set()
+    for t in threads:
+        t.join(5)
+    assert accel.read(r)["refresh"] == {"id": token, "done": True} and r.get(accel.REFRESH_KEY) is None
+    assert sorted(calls) == ["w1", "w2"]                                                 # un seul essai chacun
+
+
 def test_gpu_model_read_from_the_driver(tmp_path):
     assert accel.detect_gpu(str(tmp_path)) == {"models": [], "driver": None}
     card = tmp_path / "gpus" / "0000:0f:00.0"

@@ -1121,6 +1121,7 @@ export async function render({ api, state, params, main, signal }) {
     ((text) => (text ? h('span', { class: 'muted' }, ' · ', text) : null))(brickSummary(bricks[s.brick], s.params, ctxSummary)),
     s.output?.decision ? h('span', {}, ` · ${s.output.decision === 'approved' ? 'validé' : 'refusé'} par ${s.output.decided_by}`,
       s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
+    s.worker ? h('span', { class: 'muted' }, ' · worker ', h('span', { class: 'mono' }, s.worker)) : null,
     s.attempts > 1 ? h('span', { class: 'muted' }, ` · ${s.attempts} essais`) : null,
     s.next_attempt_at && ['ready', 'on_hold'].includes(s.status) ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
     s.status === 'running' && s.output?.media_job ? h('span', { class: 'muted' },

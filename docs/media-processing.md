@@ -162,6 +162,9 @@ qui calculerait faux n'est jamais utilisée.
 | Images analysées par seconde | 1 par défaut, sur les images clés ; 0 : toutes les images |
 | Programmes courts | option « toutes les images » jusqu'à 2 min |
 
+Avec plusieurs workers, chacun a son bloc : ses cartes, ses essais, ses processeurs, et « Hors ligne » s'il ne répond plus. **Revérifier** les
+interroge tous.
+
 **GPU détecté** donne le modèle et le pilote de la carte. **Revérifier** refait tout de suite un vrai essai d'OpenCL et de NVENC, sans
 attendre `FFMPEG_*_CHECK_SECONDS`. **Non**, avec le nom de la carte : elle est installée mais ne répond plus ; éteignez complètement le
 serveur, puis rallumez-le. Un lanceur qui redémarre n'est pas affiché comme une carte absente : l'essai est refait 15 s plus tard.

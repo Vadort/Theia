@@ -95,6 +95,7 @@ class StepOut(BaseModel):
     params: dict
     status: str
     attempts: int
+    worker: str | None = Field(None, description="nœud qui fait, ou a fait, le travail média de l'étape ; après un échec, celui du dernier essai")
     output: dict | None
     exit: dict | None = Field(None, description="sortie empruntée si la brique en a plusieurs : `key`, `label` ; null : sortie unique ou sans nom")
     error: str | None
@@ -301,7 +302,18 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
         steps_done=steps_done, steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
-        steps=[_step_out(s, manage) for s in steps] if with_steps else None)
+        steps=_steps_out(db, run, steps, manage) if with_steps else None)
+
+
+def _steps_out(db: Session, run: WorkflowRun, steps: list[WorkflowStep], manage: bool) -> list[StepOut]:
+    """Étapes avec leur worker : dernier travail média de l'étape, ou celui qu'elle partage (analyses regroupées)."""
+    jobs = db.execute(select(WorkflowMediaJob.id, WorkflowMediaJob.step_id, WorkflowMediaJob.node)
+                      .where(WorkflowMediaJob.run_id == run.id, WorkflowMediaJob.node.is_not(None)).order_by(WorkflowMediaJob.created_at)).all()
+    by_step, by_id = {step_id: node for _, step_id, node in jobs}, {str(jid): node for jid, _, node in jobs}
+    out = [_step_out(s, manage) for s in steps]
+    for s in out:
+        s.worker = by_id.get(str((s.output or {}).get("media_job"))) or by_step.get(s.id)
+    return out
 
 
 def _progress_of(db: Session, runs: list[WorkflowRun]) -> dict[uuid.UUID, tuple[list[WorkflowStep], set[str], int]]:

@@ -26,6 +26,7 @@ from sqlalchemy import case, delete, func, or_, select, update
 
 from mam.encode_profiles import is_own
 from mam import outage
+from mam.config import get_settings
 
 log = logging.getLogger("mam.workflows.media")
 
@@ -1015,6 +1016,7 @@ class MediaRunner:
                                                                     WorkflowMediaJob.status == "pending",
                                                                     WorkflowMediaJob.attempts == job.attempts).values(
                     status="processing", attempts=WorkflowMediaJob.attempts + 1, started_at=utcnow(),
+                    node=get_settings().mam_node or None,
                     heartbeat_at=utcnow(), retry_at=None, progress=0, detail="démarrage", error=None)
                     .execution_options(synchronize_session=False)).rowcount
                 db.commit()

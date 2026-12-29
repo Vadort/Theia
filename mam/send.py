@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from mam.config import get_settings
 from mam import outage, pad
 from mam.models import Asset, SendJob, Storage
 from mam.storage import ObjectNotFound, StorageError
@@ -364,6 +365,7 @@ class Sender:
                 claimed = db.execute(update(SendJob).where(SendJob.id == job.id, SendJob.status == "pending").values(
                     retry_at=None,
                     status="processing", attempts=SendJob.attempts + 1, started_at=utcnow(), heartbeat_at=utcnow(),
+                    node=get_settings().mam_node or None,
                     detail="préparation", error=None, bytes_done=0, progress=0, qc=None, mode=None, source="original",
                     source_label=pad.PROFILE_LABEL).execution_options(synchronize_session=False)).rowcount
                 db.commit()

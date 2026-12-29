@@ -53,6 +53,7 @@ class JobOut(BaseModel):
                                                        "nécessaire », avec les critères (attendu, constaté)")
     encoder: dict | None = Field(None, description="mode d'encodage utilisé : « NVENC (NVIDIA) » ou « mode actuel (sans "
                                                       "NVIDIA) », raison, bascule éventuelle après un échec de NVENC")
+    node: str | None = Field(None, description="worker du dernier essai ; null : en attente, un seul serveur, ou job antérieur")
     can_retry: bool = Field(description="job en échec et droit edit sur le dossier de l'asset")
     can_prioritize: bool = Field(False, description="priorité modifiable : job non terminé, droit edit sur le dossier et « jobs.retry »")
     can_delete: bool = Field(False, description="job qui n'est pas en cours d'exécution et droit delete sur le dossier de l'asset")
@@ -85,6 +86,7 @@ def _job_out(d: Derivative, a: Asset, rights, pivot_on: bool = True) -> JobOut:
                   waiting=d.status is DerivativeStatus.PROCESSING and bool(d.waiting), error=d.error,
                   priority=name_of(d.priority), can_prioritize=d.status is not DerivativeStatus.READY and Right.EDIT in rights(a.folder_id),
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
+                  node=None if d.status is DerivativeStatus.PENDING else d.node,
                   asset=JobAsset(id=a.id, code=a.code, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
                   can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id)
                   and (pivot_on or d.kind is not DerivativeKind.PIVOT),

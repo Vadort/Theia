@@ -212,7 +212,7 @@ def test_last_file_still_fails_when_a_planned_treatment_was_skipped(media_world)
     assert run.status == "failed" and "aucun fichier média produit" in run.error and sources == []
 
 
-def test_transcode_create_asset_switch_and_deposit(media_world):
+def test_transcode_create_asset_switch_and_deposit(media_world, monkeypatch):
     client, Session, h, ids, storage, base, runner, queued, tmp = media_world
     sid = add_storage(Session, ids, tmp)
     g = graph_body(ids, [
@@ -236,9 +236,14 @@ def test_transcode_create_asset_switch_and_deposit(media_world):
     run = one_run(Session)
     st = steps_of(Session, run.id)["tr"]
     assert st.status == "running" and st.output["media_job"]                 # en action : travail confié au transcoder
+    waiting = client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["steps"]
+    assert [s["worker"] for s in waiting if s["node_id"] == "tr"] == [None]   # personne ne l'a encore pris
+    monkeypatch.setenv("MAM_NODE", "worker-1")
     work(Session, runner())
     run = one_run(Session)
     assert run.status == "succeeded", run.error
+    shown = {s["node_id"]: s["worker"] for s in client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["steps"]}
+    assert shown["tr"] == shown["c"] == shown["d"] == "worker-1"
     steps = steps_of(Session, run.id)
     f = steps["tr"].output["file"]
     assert f["key"].startswith(f"workflow/{run.id}/") and f["ext"] == "mov" and f["name"] == f"{code}_HQ.mov"

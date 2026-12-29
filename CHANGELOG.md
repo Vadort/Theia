@@ -34,6 +34,8 @@ Première version publique, en préparation (0.1.0).
 - Projets de montage : listes de plans Avid `.ale` acceptées à côté des LUT
 - « Comparer deux fichiers » : une étiquette de couleur absente d'un seul côté n'est plus prise pour une différence d'image
 - HTTPS activé ou désactivé dans Paramètres → Connexions, sans redéployer (installation en production)
+- Plusieurs workers : état de la carte graphique de chacun (Paramètres → Médias, retiré d’Activité), « Revérifier » les interroge tous ; page Jobs, colonne
+  « Worker » et étapes des jobs de workflow : le nœud qui a fait le travail
 - Pare-feu (`scripts/firewall.sh`) : ports MOS ouverts au seul serveur de rédaction (`--newsroom`), fermés s'il n'y en a pas
 - Stockage SMB : un fichier déposé autrement que par SMB sur un NAS récent (Samba 4.22) n'est plus invisible
 - Boutons « Archiver » et « Restaurer » sur la fiche d'un média ; sur un subclip archivé, seul son passage est restauré

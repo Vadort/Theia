@@ -1560,6 +1560,13 @@ test('contrôle PAD : état des accélérations, moteur des prochains envois, é
   assert.match(nextEngineText('auto', { opencl_enabled: false }), /désactivé à l’installation/);
   assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: { available: true } }), /GPU OpenCL.*retour automatique au CPU/);
   assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: null }), /analyse sur CPU/);
+  // Plusieurs workers : un seul en ligne avec un GPU suffit ; un worker hors ligne ne compte pas.
+  const worker = (online, available) => ({ node: 'w', online, opencl: { available } });
+  assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: { available: false }, nodes: [worker(true, false), worker(true, true)] }), /GPU OpenCL/);
+  assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: { available: true }, nodes: [worker(true, false), worker(false, true)] }), /analyse sur CPU/);
+  const { showNode } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.equal(showNode([{ node: null }, { node: 'w1' }]), true);
+  assert.equal(showNode([{ node: null }, {}]), false);
   // Ressources : nombres en français, transcoder pas encore démarré.
   assert.equal(resourcesText({ runner: 'docker', container_cpus: 1.5, qc_threads: 2, effective_limit: 4, host_cpus: 6 }),
     '1,5 CPU par conteneur FFmpeg · contrôle PAD sur 2 fils · 4 conteneurs simultanés au plus · 6 CPU sur le serveur.');

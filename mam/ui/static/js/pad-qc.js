@@ -1,6 +1,6 @@
 // Paramètres → « Contrôle PAD (Send to) » : moteur de l'analyse EBU R 103 (automatique : GPU OpenCL si réellement
 // utilisable, sinon CPU ; ou CPU imposé), images analysées, et état des accélérations publié par le transcoder
-// (GPU OpenCL, NVENC des proxys, CPU par conteneur FFmpeg). Aussi affiché sur la page Activité (accelList).
+// (GPU OpenCL, NVENC des proxys, CPU par conteneur FFmpeg).
 // L'API refait tous les contrôles ; rien n'est simulé : un état jamais vérifié est signalé comme tel.
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatDate } from './format.js';
@@ -31,11 +31,15 @@ export function resourcesText(res) {
   return `${parts.join(' · ')}.`;
 }
 
+/** Un worker en ligne au moins peut-il analyser sur GPU ? (un seul serveur : son dernier essai). Fonction pure (testée). */
+export const openclUsable = (state) => ((state?.nodes?.length || 0) > 1
+  ? state.nodes.some((n) => n.online && n.opencl?.available) : Boolean(state?.opencl?.available));
+
 /** Moteur que prendront les prochains envois. Fonction pure (testée). */
 export function nextEngineText(engine, state) {
   if (engine === 'cpu') return 'Prochains envois : analyse sur CPU (imposé).';
   if (!state?.opencl_enabled) return 'Prochains envois : analyse sur CPU (GPU désactivé à l’installation).';
-  if (state?.opencl?.available) return 'Prochains envois : analyse sur GPU OpenCL (NVIDIA), avec retour automatique au CPU en cas d’échec.';
+  if (openclUsable(state)) return 'Prochains envois : analyse sur GPU OpenCL (NVIDIA), avec retour automatique au CPU en cas d’échec.';
   return 'Prochains envois : analyse sur CPU (aucun GPU OpenCL utilisable à la dernière vérification ; revérifié automatiquement).';
 }
 
@@ -101,11 +105,15 @@ export function accelList(state, { api = null, signal } = {}) {
 function accelRows(state, button) {
   const row = (label, s, extra = null) => [h('dt', {}, label), h('dd', {}, h('span', { class: `badge badge-${s.tone === 'ok' ? 'ok' : s.tone === 'warn' ? 'warn' : 'plain'}` },
     s.tone === 'ok' ? 'Oui' : s.tone === 'warn' ? 'Non' : '—'), ' ', s.text, extra ? [' ', extra] : null)];
-  return h('dl', { class: 'meta accel-list' },
-    row('GPU pour l’analyse EBU R 103 (OpenCL)', accelStatus(state?.opencl, { enabled: state?.opencl_enabled !== false, offText: 'désactivée à l’installation (FFMPEG_OPENCL=off)' })),
-    row('GPU pour les proxys (NVENC)', accelStatus(state?.nvenc)),
-    h('dt', {}, 'CPU'), h('dd', {}, resourcesText(state?.resources)),
-    row('GPU détecté', gpuStatus(state?.gpu), button));
+  const rows = (s, extra = null) => h('dl', { class: 'meta accel-list' },
+    row('GPU pour l’analyse EBU R 103 (OpenCL)', accelStatus(s?.opencl, { enabled: state?.opencl_enabled !== false, offText: 'désactivée à l’installation (FFMPEG_OPENCL=off)' })),
+    row('GPU pour les proxys (NVENC)', accelStatus(s?.nvenc)),
+    h('dt', {}, 'CPU'), h('dd', {}, resourcesText(s?.resources)),
+    row('GPU détecté', gpuStatus(s?.gpu), extra));
+  // Plusieurs workers : chacun ses cartes et ses essais ; « Revérifier » les interroge tous.
+  if ((state?.nodes?.length || 0) < 2) return rows(state, button);
+  return h('div', {}, button ? h('div', { class: 'actions' }, button) : null, state.nodes.map((n) => h('section', { class: 'accel-node', 'data-node': n.node },
+    h('h3', {}, 'Worker ', h('span', { class: 'mono' }, n.node), n.online ? null : [' ', h('span', { class: 'badge badge-warn' }, 'Hors ligne')]), rows(n))));
 }
 
 export function padQcCard({ api, signal }) {
