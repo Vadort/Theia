@@ -2,6 +2,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,7 +86,8 @@ class CopyTest(Base):
             p.write_text(name)
             entries.append((hashlib.sha256(name.encode()).hexdigest(), name))
         (self.tmp / "job.sha256").write_text(copier.manifest("job", entries))
-        self.assertEqual(subprocess.run(["sha256sum", "-c", "--strict", "job.sha256"], cwd=self.tmp, capture_output=True).returncode, 0)
+        tool = ["shasum", "-a", "256"] if sys.platform == "darwin" else ["sha256sum"]     # celui de macOS a d'autres options
+        self.assertEqual(subprocess.run([*tool, "-c", "--strict", "job.sha256"], cwd=self.tmp, capture_output=True).returncode, 0)
 
 
 class CardTest(Base):
