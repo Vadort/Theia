@@ -63,4 +63,4 @@ Version de l'agent : `__version__` dans `theia_ingest/__init__.py`.
 
 Les installeurs ne sont pas signés.
 
-**macOS** n'est pas pris en charge pour l'instant. `packaging/macos/` contient des scripts de construction, jamais essayés sur un Mac.
+macOS n'est pas pris en charge.

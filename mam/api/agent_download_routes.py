@@ -10,15 +10,14 @@ from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/integrations/ingest-agent", tags=["integrations"])
 SOURCE = Path(__file__).resolve().parent.parent / "integrations" / "ingest-agent"
-NAME = re.compile(r"theia-ingest-(\d+\.\d+\.\d+)-(windows|macos|linux)-(x64|x86_64|arm64)(-setup\.exe|(-beta)?(\.pkg|\.tar\.gz))")
-SYSTEMS = ("windows", "macos", "linux")
+NAME = re.compile(r"theia-ingest-(\d+\.\d+\.\d+)-(windows|linux)-(x64|x86_64|arm64)(-setup\.exe|\.tar\.gz)")
+SYSTEMS = ("windows", "linux")
 
 
 class InstallerOut(BaseModel):
-    system: str = Field(description="windows, macos ou linux")
+    system: str = Field(description="windows ou linux")
     arch: str = Field(description="x64, x86_64 ou arm64")
     version: str
-    beta: bool = Field(description="bêta : macOS")
     filename: str
     size_bytes: int
 
@@ -26,7 +25,7 @@ class InstallerOut(BaseModel):
 @lru_cache
 def installers() -> dict[str, InstallerOut]:
     found = [(NAME.fullmatch(p.name), p) for p in SOURCE.iterdir()] if SOURCE.is_dir() else []
-    rows = [InstallerOut(system=m[2], arch=m[3], version=m[1], beta=m[2] == "macos", filename=p.name, size_bytes=p.stat().st_size) for m, p in found if m]
+    rows = [InstallerOut(system=m[2], arch=m[3], version=m[1], filename=p.name, size_bytes=p.stat().st_size) for m, p in found if m]
     return {r.filename: r for r in sorted(rows, key=lambda r: (SYSTEMS.index(r.system), r.arch))}
 
 

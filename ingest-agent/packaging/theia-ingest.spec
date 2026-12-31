@@ -19,16 +19,5 @@ if sys.platform == "win32":
     # Deux programmes : sans fenêtre noire pour l'agent, avec console pour la ligne de commande.
     programs = [exe("theia-ingest-agent", False), exe("theia-ingest", True)]
 else:
-    programs = [exe("theia-ingest", sys.platform != "darwin")]
-collected = COLLECT(*programs, a.binaries, a.datas, name="theia-ingest", upx=False)
-if sys.platform == "darwin":
-    app = BUNDLE(collected, name="Theia Ingest.app", bundle_identifier="io.github.vadort.theia-ingest", version=__version__, info_plist={
-        "LSUIElement": True,
-        # Textes des demandes d'accès de macOS : sans eux, la lecture des cartes est refusée sans question.
-        "NSRemovableVolumesUsageDescription": "Theia Ingest lit les cartes caméra et écrit les copies.",
-        "NSNetworkVolumesUsageDescription": "Theia Ingest écrit les copies sur vos stockages réseau.",
-        "NSDesktopFolderUsageDescription": "Theia Ingest copie les médias que vous choisissez.",
-        "NSDocumentsFolderUsageDescription": "Theia Ingest copie les médias que vous choisissez.",
-        "NSDownloadsFolderUsageDescription": "Theia Ingest copie les médias que vous choisissez.",
-        "NSLocalNetworkUsageDescription": "Theia Ingest envoie les médias à votre serveur Theia.",
-    })
+    programs = [exe("theia-ingest", True)]
+COLLECT(*programs, a.binaries, a.datas, name="theia-ingest", upx=False)

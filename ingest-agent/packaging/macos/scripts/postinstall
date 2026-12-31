@@ -1,7 +1,0 @@
-#!/bin/bash
-# Lance l'agent tout de suite, sans attendre la prochaine ouverture de session.
-user=$(stat -f %Su /dev/console)
-if [ "$user" != root ]; then
-  launchctl bootstrap "gui/$(id -u "$user")" /Library/LaunchAgents/io.github.vadort.theia-ingest.plist || true
-fi
-exit 0

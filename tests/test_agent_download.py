@@ -12,10 +12,9 @@ def test_installers_are_served_and_up_to_date(ctx):
     current = re.search(r'"(.+)"', (ROOT / "ingest-agent/theia_ingest/__init__.py").read_text().split("__version__")[1])[1]
     assert {i["version"] for i in items} == {current}, "installeurs à refaire (ingest-agent/docs/installation.md)"
     for i in items:
-        assert i["beta"] == (i["system"] == "macos")
         r = client.get(f"/integrations/ingest-agent/{i['filename']}")
         assert r.status_code == 200 and len(r.content) == i["size_bytes"]
-        assert r.content.startswith(b"MZ" if i["system"] == "windows" else b"\x1f\x8b" if i["filename"].endswith(".gz") else b"xar!")
+        assert r.content.startswith(b"MZ" if i["system"] == "windows" else b"\x1f\x8b")
         assert i["filename"] in r.headers["content-disposition"]
 
 
