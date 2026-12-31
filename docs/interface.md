@@ -264,7 +264,8 @@ Mot de passe, langue, sessions actives et **tokens d'API**. Un token a un nom, u
 des permissions et, au choix, un dossier limite. Sa valeur n'est affichée qu'une fois ; une alerte apparaît 7 jours avant
 son expiration.
 
-C'est aussi là que se téléchargent les [panneaux Premiere Pro et After Effects](ingest.md#panneaux-premiere-pro-et-after-effects).
+C'est aussi là que se téléchargent les [panneaux Premiere Pro et After Effects](ingest.md#panneaux-premiere-pro-et-after-effects) et
+l'[agent d'ingest](ingest.md#cartes-caméra--lagent-dingest) pour les cartes caméra (Windows, Linux).
 
 ### Paramètres
 

@@ -40,7 +40,7 @@ Sur chaque disque :
 2026-12-31_Interview-mairie.sha256     les empreintes
 ```
 
-Pour revérifier plus tard, depuis le disque : `sha256sum -c 2026-12-31_Interview-mairie.sha256` (macOS : `shasum -a 256 -c …`).
+Pour revérifier plus tard, depuis le disque : `sha256sum -c 2026-12-31_Interview-mairie.sha256`.
 
 ## L'aperçu
 
@@ -89,14 +89,14 @@ theia-ingest status
 
 - L'interface n'écoute que sur ce poste (127.0.0.1) et refuse les requêtes venues d'autres sites. Elle n'a **pas de mot de passe** : toute personne
   ayant une session sur ce poste peut l'utiliser.
-- Votre mot de passe n'est jamais enregistré. L'accès obtenu (un token) est dans un fichier à part, lisible par vous seul sous Linux et macOS, et
+- Votre mot de passe n'est jamais enregistré. L'accès obtenu (un token) est dans un fichier à part, lisible par vous seul sous Linux, et
   n'est jamais renvoyé par l'interface.
 - Utilisez une adresse `https://` : en `http://`, le mot de passe, le token et les médias passent en clair sur le réseau.
 
 ## Limites connues
 
 - Theia contrôle la taille des morceaux reçus, pas leur empreinte : la vérification SHA-256 porte sur les copies locales.
-- La relecture évite le cache mémoire sous Linux ; sous Windows et macOS, elle peut venir en partie de la mémoire.
+- La relecture évite le cache mémoire sous Linux ; sous Windows, elle peut venir en partie de la mémoire.
 - Panasonic P2 : l'image et les pistes son sont des fichiers séparés, envoyés comme des médias séparés. Les plans coupés en plusieurs fichiers
   (spanning) ne sont pas réunis.
 - Un seul déchargement est copié à la fois ; les suivants attendent.

@@ -34,7 +34,10 @@ mam/
   subclips.py        # subclips et leurs médias enfants
   projects.py        # projets de montage
   storages/          # stockages SMB/NFS : validation et montage (spec, mounter), fichiers en place (files), scans (scanner)
+  api/ingest_agent_routes.py # postes d'ingest : annonces, coupure, journal
+  integrations/      # panneaux Adobe et installeurs de l'agent d'ingest, servis par l'API
 migrations/          # Alembic
+ingest-agent/        # agent d'ingest des postes (cartes caméra) : code, tests et installeurs à part
 tests/               # pytest
 deploy/swarm/        # piles Docker Swarm (commune, logs, supervision, local, prod), storage-mounter du nœud média
 deploy/monitoring/   # Prometheus, Alertmanager, Grafana (tableaux générés), Jaeger, règles d'alerte
@@ -61,7 +64,8 @@ docker run -d --rm --name mam-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=m
 TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:55432/mam_test pytest
 ```
 
-Le dépôt n'a pas d'intégration continue : lancer les tests avant de proposer un changement.
+Le dépôt n'a pas d'intégration continue : lancer les tests avant de proposer un changement. Seul workflow GitHub, lancé à la main : la construction des
+[installeurs de l'agent d'ingest](../ingest-agent/docs/installation.md#construire-les-installeurs). Tests de l'agent : `cd ingest-agent && python -m unittest`.
 
 ### Tests de charge
 
