@@ -7,6 +7,7 @@ import { capabilityList } from '../capabilities.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { LOCALE } from '../i18n.js';
 import { loadTwoFactor } from '../two-factor.js';
+import { agentDownloads } from '../agent-download.js';
 import { languageCard } from '../language.js';
 
 export async function render({ api, state, main, navigate }) {
@@ -21,7 +22,7 @@ export async function render({ api, state, main, navigate }) {
         h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email || 'non renseignée'),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
-    languageCard(), access, state.me.auth_source === 'oidc' ? null : passwordSection(api), twoFactor, sessions, tokens, premiereSection());
+    languageCard(), access, state.me.auth_source === 'oidc' ? null : passwordSection(api), twoFactor, sessions, tokens, premiereSection(), agentSection(api));
   await Promise.all([loadAccess(api, access), loadTwoFactor(api, twoFactor), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
 }
 
@@ -130,6 +131,12 @@ function premiereSection() {
       h('p', {}, 'Chercher dans Theia, importer un proxy et renvoyer le montage sans quitter le logiciel : au renvoi, les masters remplacent les proxys avant l’export.'),
       h('p', { class: 'help' }, 'Premiere Pro 25.6 ou plus récent, After Effects 27.1 ou plus récent (version bêta d’Adobe). Installez le fichier d’un double-clic, ouvrez le panneau Theia dans le logiciel, puis collez un token avec les permissions « Lire » et « Déposer ».'),
       h('div', { class: 'actions' }, get('premiere', 'Panneau Premiere Pro'), get('aftereffects', 'Panneau After Effects'))));
+}
+
+function agentSection(api) {
+  return h('section', { 'aria-labelledby': 'h-agent' }, h('h2', { id: 'h-agent' }, 'Agent d’ingest'),
+    h('div', { class: 'card' }, h('p', {}, 'À installer sur le poste où l’on branche les cartes caméra : copie vérifiée sur vos disques, aperçu des rushes, envoi des clips choisis.'),
+      agentDownloads(api)));
 }
 
 async function loadTokens(api, state, section) {

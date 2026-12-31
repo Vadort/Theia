@@ -38,6 +38,7 @@ from mam.api.mxl_routes import router as mxl_router
 from mam.api.archive_routes import router as archive_router
 from mam.api.chunked_uploads import router as chunked_router
 from mam.api.adobe_routes import router as premiere_router
+from mam.api.agent_download_routes import router as agent_download_router
 from mam.api.mos_routes import router as mos_router
 from mam.api.stats_routes import router as stats_router
 from mam.api.storage_routes import router as storage_router
@@ -118,6 +119,7 @@ app.include_router(mos_router)
 app.include_router(archive_router)
 app.include_router(chunked_router)
 app.include_router(premiere_router)
+app.include_router(agent_download_router)
 app.include_router(capability_router)
 app.include_router(workflow_router)
 app.include_router(script_test_router)

@@ -1,5 +1,7 @@
 # Installation
 
+Téléchargez l'installeur depuis Theia : **Mon compte → Agent d'ingest** (Windows, Linux, et macOS en bêta).
+
 ## Windows
 
 Lancez `theia-ingest-…-setup.exe`. L'installation se fait pour votre compte, sans droits d'administrateur, dans
@@ -10,7 +12,17 @@ qu'un fichier que vous avez construit ou reçu de votre administrateur.
 
 Désinstaller : **Paramètres → Applications**.
 
-## macOS
+## macOS (bêta)
+
+Prenez le paquet **Apple Silicon** (M1 et suivants) ou **Intel**. Décompressez-le, puis dans Terminal : `sh`, une espace, glissez-y `install.sh`, Entrée.
+L'app va dans le dossier Applications de votre compte et démarre avec votre session. À la première carte, macOS demande l'accès aux volumes amovibles :
+acceptez, sinon les cartes sont illisibles.
+
+L'app n'est pas signée par un compte Apple : le script retire la marque « téléchargé d'Internet » de cette app, sans quoi macOS la bloquerait.
+
+Désinstaller : `sh ~/Applications/"Theia Ingest.app"/Contents/Resources/uninstall.sh`
+
+### Paquet .pkg, pour tout le poste
 
 Lancez le `.pkg` qui correspond à votre Mac. L'app va dans Applications, et un agent la lance à l'ouverture de session.
 
@@ -68,7 +80,9 @@ packaging/macos/build.sh          # macOS
 packaging\windows\build.ps1       # Windows, avec Inno Setup 6
 ```
 
-Le résultat est dans `dist/`. `python packaging/smoke.py PROGRAMME` lance un programme installé et lui fait décharger une fausse carte.
+Le résultat est dans `dist/`. Les paquets macOS bêta se font sans Mac :
+`packaging/macos/build-beta.sh`. Pour que Theia le propose au téléchargement, remplacez l'ancien fichier dans `mam/integrations/ingest-agent/` ; un test vérifie
+que la version correspond à celle du code. `python packaging/smoke.py PROGRAMME` lance un programme installé et lui fait décharger une fausse carte.
 
 Le modèle `packaging/github-actions.yml` fait tout cela sur les quatre cibles. Pour l'activer, copiez-le dans `.github/workflows/ingest-agent.yml`, à la
 racine du dépôt. Il se lance ensuite à la main : onglet **Actions** sur GitHub, **Run workflow**. Les installeurs sont joints à l'exécution.

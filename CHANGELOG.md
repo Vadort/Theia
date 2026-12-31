@@ -141,3 +141,4 @@ Première version publique, en préparation (0.1.0).
   envoi des seuls clips choisis dans le dossier INGEST, créé au besoin (`POST /folders/ingest`)
 - Postes d'ingest dans Paramètres → Échanges : ordinateurs connectés, carte en cours, bouton Kill ; événements au journal d'audit et dans les logs ; poste
   d'origine sur la fiche des clips
+- Installeurs Windows, Linux et macOS (bêta) de l'agent d'ingest à télécharger dans Mon compte et dans Paramètres → Postes d'ingest

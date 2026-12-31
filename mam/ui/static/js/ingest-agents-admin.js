@@ -1,5 +1,6 @@
 // Paramètres → « Postes d'ingest » : ordinateurs où l'agent d'ingest est installé, ce qu'ils font, et coupure de leur connexion (administrateurs).
 import { announce, confirmDialog, errorState, formMessage, h, loadingState, replace } from './dom.js';
+import { agentDownloads } from './agent-download.js';
 import { formatBytes, formatDate } from './format.js';
 
 const REFRESH = 5000;
@@ -22,7 +23,8 @@ export function ingestAgentsCard({ api, signal }) {
   const list = h('div', {}, loadingState());
   const msg = h('div', { 'aria-live': 'polite' });
   const card = h('section', { class: 'card', 'aria-labelledby': 'h-ingest-agents' }, title(),
-    h('p', { class: 'help' }, 'Ordinateurs où l’agent d’ingest est installé et connecté à Theia. Un poste apparaît ici dès sa première connexion.'), msg, list);
+    h('p', { class: 'help' }, 'Ordinateurs où l’agent d’ingest est installé et connecté à Theia. Un poste apparaît ici dès sa première connexion.'), msg, list,
+    h('h3', {}, 'Installer l’agent sur un poste'), agentDownloads(api, signal));
   const open = new Set();                 // postes dépliés, gardés d'une actualisation à l'autre
   let drawn = null;
 

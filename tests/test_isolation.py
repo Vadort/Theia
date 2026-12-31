@@ -17,7 +17,9 @@ PUBLIC_ROUTES = {("GET", "/auth/methods"), ("GET", "/auth/oidc/login"), ("GET", 
                  ("GET", "/openapi.json"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc"),
                  # configuration initiale : publique par nature, fermée (409) dès qu'un admin existe (test_account_setup.py)
                  ("GET", "/setup/status"), ("POST", "/setup"),
-                 ("GET", "/integrations/premiere.ccx"), ("GET", "/integrations/aftereffects.ccx"),           # code du panneau, comme /ui : ni compte ni donnée
+                 ("GET", "/integrations/premiere.ccx"), ("GET", "/integrations/aftereffects.ccx"),
+                 ("GET", "/integrations/ingest-agent"), ("GET", "/integrations/ingest-agent/{filename}"),   # installeurs, les mêmes pour tous
+                          # code du panneau, comme /ui : ni compte ni donnée
                  # adresse de rappel d'un workflow : signature HMAC propre à l'exécution et à la brique (403 sans elle)
                  ("POST", "/workflow-hooks/{run_id}/{node_id}"),
                  # déclencheur Webhook d'un workflow : adresse signée propre au workflow (403 sans elle)

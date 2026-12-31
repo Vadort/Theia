@@ -25,6 +25,9 @@ Theia. Il copie la carte sur des disques en vérifiant chaque fichier, laisse vi
 Ils arrivent dans **INGEST**, créé dans « Médias » au premier envoi avec les mêmes droits. Un dossier INGEST déjà présent, à la racine ou dans « Médias »,
 est utilisé.
 
+**Installer l'agent** : **Mon compte → Agent d'ingest**, ou Paramètres → Échanges → Postes d'ingest pour les administrateurs. Les installeurs Windows, Linux
+et macOS (bêta) sont livrés avec Theia : rien à chercher ailleurs, même sans Internet.
+
 **Suivre les postes** (administrateurs) : **Paramètres → Échanges → Postes d'ingest** montre chaque ordinateur, son compte, son adresse, la version de
 l'agent, s'il est connecté, et la carte en cours. **Kill** coupe sa connexion : son accès est révoqué tout de suite et l'envoi en cours s'arrête, les
 copies sur ses disques restent. La personne peut se reconnecter avec son mot de passe ; pour l'en empêcher, désactivez aussi son compte.

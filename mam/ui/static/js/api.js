@@ -306,6 +306,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     notifyChannels: (signal) => request('GET', '/settings/notify-channels', { signal }),
     workflowLoops: (signal) => request('GET', '/settings/workflow-loops', { signal }),
     saveWorkflowLoops: (body) => request('PUT', '/settings/workflow-loops', { json: body }),
+    agentInstallers: (signal) => request('GET', '/integrations/ingest-agent', { signal }),
     ingestAgents: (signal) => request('GET', '/ingest/agents', { signal }),
     killIngestAgent: (id) => request('POST', `/ingest/agents/${id}/kill`),
     forgetIngestAgent: (id) => request('DELETE', `/ingest/agents/${id}`),
