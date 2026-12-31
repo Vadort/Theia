@@ -1,0 +1,5 @@
+#!/bin/bash
+# Mise à jour : arrête l'agent de la personne connectée. La copie en cours reprendra.
+user=$(stat -f %Su /dev/console)
+if [ "$user" != root ]; then launchctl bootout "gui/$(id -u "$user")/io.github.vadort.theia-ingest" 2>/dev/null; fi
+exit 0

@@ -26,7 +26,7 @@ import enum
 import uuid
 from collections.abc import Iterable
 
-from sqlalchemy import any_, bindparam, select
+from sqlalchemy import any_, bindparam, or_, select
 from sqlalchemy.types import UserDefinedType
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,7 @@ ROLE_RIGHTS: dict[FolderRole, frozenset[Right]] = {
     FolderRole.NONE: frozenset(),
 }
 DEFAULT_FOLDER_NAME = "Médias"
+INGEST_FOLDER_NAME = "INGEST"                  # dépôts de l'agent d'ingest (ingest-agent/)
 
 
 class AccessLevel(str, enum.Enum):
@@ -275,6 +276,15 @@ def default_folder(db: Session) -> Folder:
         folder = create_folder(db, DEFAULT_FOLDER_NAME, None)
         db.flush()
     return folder
+
+
+def ingest_folder(db: Session) -> tuple[list[Folder], Folder]:
+    """Dossiers « INGEST » existants (racine d'abord, puis dans le dossier par défaut), et le dossier par défaut où le créer sinon : il y
+    hérite des droits, alors qu'à la racine personne ne pourrait y déposer."""
+    home = default_folder(db)
+    rows = db.scalars(select(Folder).where(or_(Folder.parent_id.is_(None), Folder.parent_id == home.id)))
+    found = [f for f in rows if f.name.casefold() == INGEST_FOLDER_NAME.casefold()]
+    return sorted(found, key=lambda f: f.parent_id is not None), home
 
 
 # --- Gestion des sous-dossiers et impact d'un déplacement ------------------------------------------

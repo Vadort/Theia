@@ -1,0 +1,17 @@
+# À copier dans ~/.config/theia-ingest/config.toml (Windows : %APPDATA%\theia-ingest\config.toml).
+# La page de réglages de l'interface écrit le même fichier.
+
+# Disques de copie, du premier au dernier. Deux disques différents = deux copies vérifiées.
+destinations = ["/mnt/rushes", "/mnt/secours"]
+
+# Dossiers toujours proposés comme sources, en plus des cartes branchées (facultatif).
+sources = []
+
+port = 8765
+
+# Sans cette section, l'agent copie et vérifie sans rien envoyer.
+[theia]
+url = "https://theia.exemple"
+# Token d'API (Mon compte, dans Theia), permissions read, upload et edit. Dans l'ordre : variable THEIA_TOKEN,
+# puis ce fichier (par défaut : « token », à côté de config.toml).
+# token_file = "/chemin/vers/token"

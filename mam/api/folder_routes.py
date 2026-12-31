@@ -17,12 +17,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam import rights_cache
-from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_capability
+from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_capability, require_scope
 from mam.auth import Principal
 from mam.models import (Asset, AuditEvent, Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, IngestSource,
                         Storage, User)
-from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, can_create_child, can_rename_or_delete,
-                             create_folder, effective_rights, folder_rights_map, move_impact, role_level)
+from mam.permissions import (INGEST_FOLDER_NAME, LEVEL_ROLES, AccessLevel, Right, access_level, can_create_child, can_rename_or_delete,
+                             create_folder, effective_rights, folder_rights_map, ingest_folder, move_impact, role_level)
 
 router = APIRouter(tags=["dossiers"])
 
@@ -241,6 +241,32 @@ def create(body: FolderIn, principal: Annotated[Principal, Depends(get_session_p
         raise HTTPException(status.HTTP_409_CONFLICT, "un dossier de ce nom existe déjà à cet endroit") from exc
     audit_event(db, "folder_created", user_id=str(principal.user.id), target_type="folder",
                 target_id=str(folder.id), parent_id=str(body.parent_id) if body.parent_id else None)
+    return _out(folder, effective_rights(db, principal, folder), effective_rights(db, principal, parent) if parent else None)
+
+
+@router.post("/folders/ingest", response_model=FolderOut)
+def ingest_folder_for_agent(principal: Annotated[Principal, Depends(require_scope("upload"))], db: Annotated[Session, Depends(get_db)]) -> FolderOut:
+    """Dossier « INGEST » où l'agent d'ingest dépose, créé dans « Médias » s'il n'existe pas. Répéter l'appel rend le même dossier.
+    Il faut le droit de dépôt. Un INGEST existant où l'on ne peut pas déposer donne 403 : jamais un second dossier."""
+    def usable(rows: list[Folder]) -> Folder | None:
+        return next((f for f in rows if Right.UPLOAD in effective_rights(db, principal, f)), None)
+
+    rows, home = ingest_folder(db)
+    folder = usable(rows)
+    if folder is None and not any(f.parent_id == home.id for f in rows) and Right.UPLOAD in effective_rights(db, principal, home):
+        folder = create_folder(db, INGEST_FOLDER_NAME, home)
+        try:
+            db.commit()
+        except IntegrityError:                 # créé au même moment par un autre poste : on prend le sien
+            db.rollback()
+            folder = usable(ingest_folder(db)[0])
+        else:
+            audit_event(db, "folder_created", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
+                        parent_id=str(home.id), token_id=str(principal.token.id) if principal.token else None)
+    if folder is None:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), target_type="folder", reason="ingest_folder_denied")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"droit de dépôt requis sur le dossier « {INGEST_FOLDER_NAME} »")
+    parent = folder.parent
     return _out(folder, effective_rights(db, principal, folder), effective_rights(db, principal, parent) if parent else None)
 
 

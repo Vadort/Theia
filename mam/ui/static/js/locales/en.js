@@ -6557,6 +6557,7 @@ export const EN_PATTERNS = {
 "dossier « {0} » illisible sur « {1} » : {2}": "folder “{0}” unreadable on “{1}”: {2}",
 "dossier « {0} » impossible à créer sur « {1} »": "folder “{0}” cannot be created on “{1}”",
 "dossier « {0} » introuvable sur « {1} »": "folder “{0}” not found on “{1}”",
+"droit de dépôt requis sur le dossier « {0} »": "upload right required on the folder “{0}”",
 "droit « {0} » requis": "“{0}” right required",
 "droit « {0} » requis sur ce dossier": "“{0}” right required on this folder",
 "durée maximale atteinte ({0} min) : relancer la lecture": "maximum duration reached ({0} min): restart playback",

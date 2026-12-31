@@ -51,6 +51,8 @@ docker compose exec api python -m mam.cli openapi > theia-openapi.json   # depui
 | 503 | service momentanément indisponible : réessayer |
 
 - **Compression** : les réponses JSON de plus de 1 Ko sont compressées si le client l'accepte ; les médias ne le sont jamais.
+- **Dossier INGEST** : `POST /folders/ingest` (droit `upload`, session ou token) rend le dossier où dépose l'[agent d'ingest](../ingest-agent/README.md) ; il est
+  créé dans « Médias » s'il n'existe pas. Répéter l'appel rend le même dossier ; 403 si l'on ne peut pas y déposer.
 - **Cache** : `GET /folders` renvoie un `ETag` ; avec `If-None-Match`, la réponse est `304` si rien n'a changé.
 - **Pages** : `limit` et `offset` ; `limit` va jusqu'à 100, et `offset + limit` jusqu'à 10 000.
 

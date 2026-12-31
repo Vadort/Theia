@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theia Ingest</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Theia Ingest</h1>
+  <span id="where"></span>
+  <button id="open-settings" type="button" hidden>Réglages</button>
+</header>
+<p id="offline" role="alert" hidden>L'agent ne répond plus. Les copies reprendront à son retour.</p>
+<main>
+  <section id="settings" hidden>
+    <h2>Réglages</h2>
+    <form id="settings-form">
+      <label for="dests">Dossiers de copie, un par ligne</label>
+      <textarea id="dests" rows="3" required spellcheck="false"></textarea>
+      <p class="hint">Chaque carte est copiée et vérifiée dans chacun. Utilisez deux disques différents pour avoir une vraie sauvegarde.</p>
+      <label for="url">Adresse de Theia (facultatif)</label>
+      <input id="url" type="url" placeholder="https://theia.exemple">
+      <p class="hint" id="clear-text" hidden>Cette adresse n'est pas chiffrée (http) : votre mot de passe passera en clair sur le réseau.</p>
+      <p id="account" hidden></p>
+      <div id="sign-in">
+        <div class="pair">
+          <div><label for="user">Identifiant Theia</label><input id="user" autocomplete="username" spellcheck="false" autocapitalize="off"></div>
+          <div><label for="password">Mot de passe</label><input id="password" type="password" autocomplete="current-password"></div>
+        </div>
+        <div id="code-line" hidden><label for="code">Code de double authentification</label><input id="code" autocomplete="one-time-code" maxlength="40"></div>
+        <p class="hint">Votre mot de passe n'est pas enregistré : il sert une fois, à autoriser ce poste.</p>
+        <details id="with-token"><summary>Compte d'entreprise (SSO) : utiliser un token d'API</summary>
+          <label for="token">Token d'API</label>
+          <input id="token" type="password" autocomplete="off">
+          <p class="hint">À créer dans Theia, « Mon compte », avec les permissions read, upload et edit.</p>
+        </details>
+      </div>
+      <p class="error" id="settings-error" role="alert"></p>
+      <div class="row"><button class="primary">Enregistrer</button><button type="button" id="settings-close">Fermer</button></div>
+    </form>
+  </section>
+  <div id="work" hidden>
+    <section>
+      <h2>Cartes</h2>
+      <ul id="volumes"></ul>
+      <form id="manual" class="row">
+        <input id="path" aria-label="Chemin d'un dossier" placeholder="Ou le chemin d'un dossier" spellcheck="false" required>
+        <button>Choisir</button>
+      </form>
+      <p class="error" id="scan-error" role="alert"></p>
+    </section>
+    <section id="new" hidden>
+      <h2 id="new-title">Nouveau déchargement</h2>
+      <p id="card"></p>
+      <div id="picker">
+        <p id="picker-help">Visionnez vos clips et cochez seulement ceux qui doivent aller dans Theia. Toute la carte est copiée sur les disques.</p>
+        <div id="player" hidden>
+          <video id="video" controls playsinline preload="metadata"></video>
+          <p id="playing" class="soft path"></p>
+          <p id="player-error" class="error" role="alert"></p>
+        </div>
+        <ul id="clips"></ul>
+      </div>
+      <form id="job">
+        <div id="name-line"><label for="name">Nom</label>
+        <input id="name" required maxlength="120" placeholder="Interview mairie, caméra A"></div>
+        <div id="theia-fields">
+          <label for="folder">Dossier Theia</label>
+          <select id="folder"></select>
+          <p class="error" id="folder-error"></p>
+          <p class="hint" id="no-describe" hidden>Votre compte peut déposer dans ce dossier, mais pas remplir les fiches : il faut le droit « edit » dans Theia.</p>
+          <fieldset id="fiche">
+          <div class="pair">
+            <div><label for="reporter">Journaliste</label><input id="reporter" maxlength="200"></div>
+            <div><label for="camera">Caméra</label><input id="camera" maxlength="200"></div>
+          </div>
+          <label for="note">Description</label>
+          <textarea id="note" rows="2" maxlength="2000"></textarea>
+          </fieldset>
+        </div>
+        <p class="error" id="job-error" role="alert"></p>
+        <label class="check" id="force-line" hidden><input type="checkbox" id="force"> Décharger quand même</label>
+        <div class="row"><button class="primary" id="job-submit">Copier sans envoyer</button><button type="button" id="job-close">Annuler</button></div>
+      </form>
+    </section>
+    <section>
+      <h2>Déchargements</h2>
+      <ul id="jobs"></ul>
+    </section>
+  </div>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

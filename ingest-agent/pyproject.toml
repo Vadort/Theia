@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "theia-ingest"
+dynamic = ["version"]
+description = "Agent d'ingest : décharge les cartes caméra, vérifie chaque copie et envoie les médias à Theia"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+theia-ingest = "theia_ingest.cli:main"
+
+[tool.setuptools]
+packages = ["theia_ingest"]
+
+[tool.setuptools.package-data]
+theia_ingest = ["ui/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "theia_ingest.__version__" }

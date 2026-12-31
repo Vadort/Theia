@@ -1,0 +1,72 @@
+name: Installeurs de l'agent d'ingest
+
+# Lancé à la main seulement (onglet Actions → Run workflow) : les installeurs sont joints à l'exécution.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-22.04 }        # glibc 2.35 : Ubuntu 22.04, Debian 12 et plus récents
+          - { name: macos-arm64, os: macos-15 }
+          - { name: macos-x86_64, os: macos-15-intel }
+          - { name: windows-x64, os: windows-2022 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        working-directory: ingest-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Tests
+        run: python -m unittest -v
+      - run: python -m pip install -r packaging/requirements.txt
+
+      - name: Construire, installer et essayer (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          packaging/linux/build.sh
+          mkdir "$RUNNER_TEMP/x" && tar -C "$RUNNER_TEMP/x" -xzf dist/*.tar.gz
+          "$RUNNER_TEMP"/x/*/install.sh
+          python packaging/smoke.py ~/.local/bin/theia-ingest
+          ~/.local/opt/theia-ingest/uninstall.sh
+          test ! -e ~/.local/opt/theia-ingest
+
+      - name: Construire, installer et essayer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          packaging/macos/build.sh
+          sudo installer -pkg dist/*.pkg -target /
+          python packaging/smoke.py "/Applications/Theia Ingest.app/Contents/MacOS/theia-ingest"
+
+      - name: Construire, installer et essayer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --version 6.4.3 -y --no-progress }
+          ./packaging/windows/build.ps1
+          $setup = Get-ChildItem dist/*-setup.exe
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$env:RUNNER_TEMP\ti" -Wait -PassThru
+          if ($p.ExitCode) { throw "installation : code $($p.ExitCode)" }
+          python packaging/smoke.py "$env:RUNNER_TEMP\ti\theia-ingest-agent.exe" "$env:RUNNER_TEMP\ti\theia-ingest.exe"
+          if ($LASTEXITCODE) { throw "essai en echec" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ingest-agent/dist/*
+          if-no-files-found: error
+

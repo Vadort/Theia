@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Theia Ingest
+Comment=Décharger les cartes caméra vers Theia
+Exec="@APP@/theia-ingest" open
+Icon=camera-video
+Categories=AudioVideo;Video;
+Terminal=false

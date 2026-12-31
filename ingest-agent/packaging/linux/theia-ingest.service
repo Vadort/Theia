@@ -1,0 +1,11 @@
+[Unit]
+Description=Theia Ingest, déchargement des cartes caméra
+
+[Service]
+ExecStart=%h/.local/opt/theia-ingest/theia-ingest serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

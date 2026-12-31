@@ -6,6 +6,7 @@ Comment les médias entrent dans Theia et en sortent.
 
 | Je veux… | Section |
 |---|---|
+| décharger une carte caméra (SD, CFexpress, P2…) | [Agent d'ingest](#cartes-caméra--lagent-dingest) |
 | recevoir un direct en SRT ou RTMP | [Ingest de flux SRT et RTMP](#ingest-de-flux-srt-et-rtmp) |
 | enregistrer un flux MXL du même serveur | [Ingest MXL](#ingest-mxl-media-exchange-layer--bêta) |
 | indexer les fichiers d'un NAS | [Stockages SMB/NFS](#stockages-smbnfs) et [Surveillance](#surveillance-watch-folder) |
@@ -15,6 +16,18 @@ Comment les médias entrent dans Theia et en sortent.
 
 Une **place FFmpeg**, dans cette page, est l'une des places de la limite globale de conteneurs de traitement
 (`FFMPEG_MAX_CONTAINERS`).
+
+## Cartes caméra : l'agent d'ingest
+
+L'[agent d'ingest](../ingest-agent/README.md) s'installe sur le poste où l'on branche les cartes (Windows, macOS, Linux). On s'y connecte avec son compte
+Theia. Il copie la carte sur des disques en vérifiant chaque fichier, laisse visionner les clips, et envoie seulement ceux qui sont cochés.
+
+Ils arrivent dans **INGEST**, créé dans « Médias » au premier envoi avec les mêmes droits. Un dossier INGEST déjà présent, à la racine ou dans « Médias »,
+est utilisé.
+
+**Éviter les boucles.** Un workflow déclenché par INGEST doit ranger ses fichiers dans un autre dossier. S'il les redépose dans INGEST (ou dans un
+sous-dossier, avec « sous-dossiers compris »), chaque fichier créé le relance ; Theia l'arrête alors avec « boucle détectée » (**Paramètres → Boucles de
+workflows**). Ne faites pas non plus surveiller par un watch folder un disque où l'agent copie : les clips seraient importés deux fois.
 
 ## Ingest de flux SRT et RTMP
 
