@@ -7,14 +7,15 @@ from pathlib import Path
 
 from theia_ingest import config
 from theia_ingest.engine import Engine, Refused
+from theia_ingest.presence import Presence
 from theia_ingest.store import Store
 from theia_ingest.theia import Theia, TheiaError
 
 log = logging.getLogger(__name__)
 
 
-def client(cfg: config.Config) -> Theia | None:
-    return Theia(cfg.theia_url, cfg.theia_token) if cfg.theia_url else None
+def client(cfg: config.Config, timeout: float = 60) -> Theia | None:
+    return Theia(cfg.theia_url, cfg.theia_token, timeout) if cfg.theia_url else None
 
 
 class CodeNeeded(Refused):
@@ -28,6 +29,7 @@ class Agent:
         self.data = cfg.data if cfg else config.data_dir()
         self.store: Store | None = None
         self.engine: Engine | None = None
+        self.presence: Presence | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -40,11 +42,19 @@ class Agent:
             log.warning("Theia est en HTTP : le token et les médias passent en clair sur le réseau")
         self.cfg, self.engine = cfg, Engine(self.store, cfg.destinations, client(cfg))
         self.engine.start()
+        self.presence = Presence(self.engine, client(cfg, 5), self.data) if cfg.theia_url else None
+        if self.presence:
+            self.presence.start()
+
+    def _halt(self) -> None:
+        if self.presence:
+            self.presence.stop()
+        if self.engine:
+            self.engine.stop()                 # la copie en cours reprendra au même fichier
 
     def stop(self) -> None:
         with self._lock:
-            if self.engine:
-                self.engine.stop()
+            self._halt()
             if self.store:
                 self.store.close()
 
@@ -84,6 +94,5 @@ class Agent:
             raise Refused(f"connexion à Theia impossible, rien n'est enregistré. {exc}") from exc
         with self._lock:
             config.save(self.path, cfg)
-            if self.engine:
-                self.engine.stop()             # la copie en cours reprendra au même fichier
+            self._halt()
             self._run(cfg)

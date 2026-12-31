@@ -166,6 +166,10 @@ EXAMPLES = {
         "request": {"items": [{"key": "Réalisateur", "value": "Agnès Varda"}, {"key": "Saison", "value": "2"}]},
     },
     ("post", "/folders"): {"request": {"name": "Reportages", "parent_id": None}},
+    ("put", "/ingest/agents/{agent_id}"): {
+        "request": {"name": "REGIE-1", "platform": "Windows 11", "version": "0.2.0",
+                    "offloads": [{"id": 3, "name": "Interview mairie", "kind": "Sony XDCAM", "state": "sending", "files": 12, "size": 48000000000,
+                                  "clips": 4, "clips_sent": 1, "percent": 35}]}},
     ("post", "/metadata-fields"): {
         "request": {"key": "statut_droits", "label": "Statut des droits", "type": "choice",
                     "choices": ["Libre", "Restreint", "Interdit"], "required": False},

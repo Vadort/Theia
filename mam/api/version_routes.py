@@ -101,7 +101,7 @@ HISTORY_ACTIONS = ("asset_uploaded", "asset_renamed", "asset_moved", "asset_meta
                    "asset_markers_cleared", "asset_attachment_deleted", "asset_linked", "asset_lut_added", "asset_unlinked", "workflow_report_downloaded")
 HISTORY_KEYS = {"kind", "version", "old_title", "new_title", "items", "keys", "profile", "count", "attachment",
                 "tc_in", "tc_out", "replaced", "cancelled", "previous_status", "overwrite", "queued", "size_bytes",
-                "send_filename"}
+                "send_filename", "agent"}
 HISTORY_MAX = 100
 
 

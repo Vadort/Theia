@@ -16,7 +16,7 @@ const RUN_STATUS = {
 export function describe(item) {
   const d = item.details || {};
   switch (item.action) {
-    case 'asset_uploaded': return ['Média déposé'];
+    case 'asset_uploaded': return ['Média déposé', d.agent ? `Poste d’ingest : ${d.agent}` : null];
     case 'asset_renamed': return [`Renommé en « ${d.new_title} »`, d.old_title ? `Ancien titre : « ${d.old_title} »` : null];
     case 'asset_moved': return [d.to_folder_name ? `Déplacé vers le dossier « ${d.to_folder_name} »` : 'Déplacé vers un autre dossier',
       d.from_folder_name ? `Depuis « ${d.from_folder_name} »` : null];

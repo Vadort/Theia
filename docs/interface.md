@@ -288,6 +288,7 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, modèle du GPU, accélérations réellement vérifiées et bouton **Revérifier** |
 | **Variables** | valeurs fixes `{const.nom}` des workflows |
 | **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; TAMS et Aspera ; bouton **Tester** |
+| **Postes d'ingest** (administrateurs) | ordinateurs où tourne l'[agent d'ingest](ingest.md#cartes-caméra--lagent-dingest), leur activité, bouton **Kill** pour couper leur connexion |
 | **Notifications** | canaux et alertes envoyés aux administrateurs ([observability.md](observability.md#alertes)) |
 | **Sauvegardes de la base** | copies de la base et restauration ([installation.md](installation.md#sauvegarde-et-restauration)) |
 | **Intégrité des médias** (administrateurs) | fichiers abîmés, disparus ou illisibles : **Relire**, ou **Accepter** le contenu actuel |

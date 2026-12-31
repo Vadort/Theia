@@ -72,6 +72,7 @@ journal d'audit. Pour une recherche libre, menu **Explore**, source « Logs Thei
 {service="api"} | json | status >= 500             réponses 5xx
 {service="postgres"} |= "duration:"                requêtes SQL lentes (plus de 500 ms)
 {service="transcoder"} | json | job_id="…"         un job précis
+{service="api"} | json | target_type="ingest_agent"   postes d'ingest : connexions, coupures, cartes
 ```
 
 | Étiquette | Valeurs |

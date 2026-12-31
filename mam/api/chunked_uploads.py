@@ -19,7 +19,7 @@ from mam.api.deps import audit_event, get_db, require_scope
 from mam.auth import Principal, as_utc, utcnow
 from mam.config import get_settings
 from mam.mediatypes import extension, resolve
-from mam.models import Asset, ChunkedUpload, Folder
+from mam.models import Asset, ChunkedUpload, Folder, IngestAgent
 from mam.permissions import Right, default_folder, effective_rights
 from mam.projects import LUT_KINDS
 from mam.queue import TaskQueue, get_queue
@@ -41,6 +41,7 @@ class UploadIn(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     size_bytes: int = Field(gt=0)
     folder_id: uuid.UUID | None = Field(None, description="dossier cible ; défaut : « Médias »")
+    agent_id: uuid.UUID | None = Field(None, description="poste d'ingest qui envoie : son nom est inscrit sur la fiche")
 
     @field_validator("title", "filename")
     @classmethod
@@ -124,8 +125,11 @@ def start(body: UploadIn, principal: Uploader, db: Db, storage: Store) -> Upload
         s3_id = storage.multipart_start(f"originals/{new_id}", mime)
     except StorageError as exc:
         raise _down(exc) from exc
+    agent = db.get(IngestAgent, body.agent_id) if body.agent_id else None
+    if agent is not None and agent.user_id != principal.user.id:
+        agent = None
     row = ChunkedUpload(id=new_id, user_id=principal.user.id, folder_id=folder.id, title=body.title, filename=body.filename, mime_type=mime,
-                        size_bytes=body.size_bytes, part_size=max(PART, math.ceil(body.size_bytes / MAX_PARTS)), s3_id=s3_id, created_at=utcnow())
+                        size_bytes=body.size_bytes, part_size=max(PART, math.ceil(body.size_bytes / MAX_PARTS)), s3_id=s3_id, agent_id=agent.id if agent else None, created_at=utcnow())
     db.add(row)
     db.commit()
     return UploadOut(id=row.id, part_size=row.part_size, parts=_parts(row), done=[], expires_at=as_utc(row.created_at) + LIFETIME)
@@ -185,7 +189,10 @@ def complete(upload_id: uuid.UUID, principal: Uploader, db: Db, storage: Store, 
         storage.multipart_complete(key, row.s3_id, parts)
     except StorageError as exc:
         raise _down(exc) from exc
-    asset = Asset(id=row.id, title=row.title, filename=row.filename, mime_type=row.mime_type, size_bytes=row.size_bytes, storage_key=key, folder_id=folder.id)
+    agent = db.get(IngestAgent, row.agent_id) if row.agent_id else None
+    post = agent.name if agent else None
+    asset = Asset(id=row.id, title=row.title, filename=row.filename, mime_type=row.mime_type, size_bytes=row.size_bytes, storage_key=key, folder_id=folder.id,
+                  custom_metadata=[{"key": "Origine", "value": "Agent d'ingest"}, {"key": "Poste d'ingest", "value": post}] if post else None)
     size = row.size_bytes
     db.add(asset)
     db.delete(row)
@@ -205,7 +212,7 @@ def complete(upload_id: uuid.UUID, principal: Uploader, db: Db, storage: Store, 
     except Exception:                                           # « pending » : le rattrapage remettra la tâche en file
         log.warning("média importé mais tâche d'indexation non créée : le rattrapage la créera", extra={"event": "index_task_not_queued", "asset_id": str(asset.id)})
     audit_event(db, "asset_uploaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id), folder_id=str(asset.folder_id),
-                size_bytes=size, token_id=str(principal.token.id) if principal.token else None)
+                size_bytes=size, agent=post, token_id=str(principal.token.id) if principal.token else None)
     return UploadedOut(id=asset.id, code=asset.code, title=asset.title)
 
 

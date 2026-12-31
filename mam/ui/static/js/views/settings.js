@@ -11,6 +11,7 @@ import { airlogCard } from '../airlog-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
 import { dbBackupCard } from '../backup-admin.js';
 import { encodeProfilesCard } from '../encode-profiles-admin.js';
+import { ingestAgentsCard } from '../ingest-agents-admin.js';
 import { fixityCard } from '../fixity-admin.js';
 import { logosCard } from '../logos-admin.js';
 import { loopsCard } from '../loops-admin.js';
@@ -51,6 +52,7 @@ export const SECTIONS = [
   { id: 'logos', label: 'Logos', icon: 'image', help: 'Images à incruster dans les vidéos, à choisir dans la brique « Incrustation » des workflows.', cards: [
     { title: 'Logos', words: 'image incrustation incruster filigrane png habillage watermark overlay', build: logosCard }] },
   { id: 'exchanges', label: 'Échanges', icon: 'send', help: 'Serveurs et logiciels avec lesquels Theia échange des fichiers ou des données.', cards: [
+    { title: 'Postes d’ingest', words: 'agent carte camera rushes poste ordinateur kill couper connexion offload card station', admin: true, build: ingestAgentsCard },
     { title: 'Destinations', words: 'sftp ftp s3 tams livraison archive serveur delivery server', build: deliveryTargetsCard },
     { title: 'Hôtes d’API', words: 'appel http', build: apiEndpointsCard },
     { title: 'Conduites (MOS)', words: 'enps inews octopus redaction nrcs ncs rundown newsroom jt journal', build: mosCard },

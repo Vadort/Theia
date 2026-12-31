@@ -44,6 +44,7 @@ python -m theia_ingest --config config.toml serve # modèle : config.example.tom
 | `cards.py` | lecture d'une carte, type de caméra, choix des médias |
 | `copier.py` | copie vers plusieurs disques et vérification |
 | `engine.py` | files de copie et d'envoi, reprises |
+| `presence.py` | annonce du poste à Theia |
 | `preview.py` | visionnage des clips |
 | `theia.py` | client de l'API de Theia |
 | `store.py` | état dans SQLite |

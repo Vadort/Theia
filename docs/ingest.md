@@ -25,6 +25,14 @@ Theia. Il copie la carte sur des disques en vérifiant chaque fichier, laisse vi
 Ils arrivent dans **INGEST**, créé dans « Médias » au premier envoi avec les mêmes droits. Un dossier INGEST déjà présent, à la racine ou dans « Médias »,
 est utilisé.
 
+**Suivre les postes** (administrateurs) : **Paramètres → Échanges → Postes d'ingest** montre chaque ordinateur, son compte, son adresse, la version de
+l'agent, s'il est connecté, et la carte en cours. **Kill** coupe sa connexion : son accès est révoqué tout de suite et l'envoi en cours s'arrête, les
+copies sur ses disques restent. La personne peut se reconnecter avec son mot de passe ; pour l'en empêcher, désactivez aussi son compte.
+
+La fiche de chaque clip reçu porte « Origine : Agent d'ingest » et « Poste d'ingest », et son historique dit de quel poste il vient. Le journal d'audit et
+les logs gardent les connexions, les coupures et les étapes de chaque carte ([observability.md](observability.md#logs)). Un poste éteint s'affiche « Hors
+ligne » après 90 secondes, sans ligne dans les logs.
+
 **Éviter les boucles.** Un workflow déclenché par INGEST doit ranger ses fichiers dans un autre dossier. S'il les redépose dans INGEST (ou dans un
 sous-dossier, avec « sous-dossiers compris »), chaque fichier créé le relance ; Theia l'arrête alors avec « boucle détectée » (**Paramètres → Boucles de
 workflows**). Ne faites pas non plus surveiller par un watch folder un disque où l'agent copie : les clips seraient importés deux fois.

@@ -25,6 +25,7 @@ from mam.config import get_settings
 from mam.api.encode_profile_routes import router as encode_profile_router
 from mam.api.folder_routes import router as folder_router
 from mam.api.ingest_routes import router as ingest_router
+from mam.api.ingest_agent_routes import router as ingest_agent_router
 from mam.api.ingest_schedule_routes import router as ingest_schedule_router
 from mam.api.job_routes import router as job_router
 from mam.api.media_routes import router as media_router
@@ -97,6 +98,7 @@ app.include_router(job_router)
 app.include_router(home_router)
 app.include_router(ingest_router)
 app.include_router(ingest_schedule_router)
+app.include_router(ingest_agent_router)
 app.include_router(storage_router)
 app.include_router(send_router)
 app.include_router(subclip_router)

@@ -95,7 +95,8 @@ class Handler(BaseHTTPRequestHandler):
             jobs = engine.store.summary()
             for j in jobs:
                 j["live"] = engine.live.get(j["id"])
-            return self._json(200, {"version": __version__, "theia": engine.theia is not None, "destinations": [str(d) for d in engine.destinations],
+            return self._json(200, {"version": __version__, "theia": engine.theia is not None,
+                                    "refused": agent.presence is not None and agent.presence.refused, "destinations": [str(d) for d in engine.destinations],
                                     "volumes": self._volumes(), "jobs": jobs})
         if url.path == "/api/folders":
             return self._json(200, engine.theia.folders() if engine.theia else [])

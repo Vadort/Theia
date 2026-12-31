@@ -42,7 +42,7 @@ summary { cursor: pointer; margin-top: .8rem; color: var(--soft); }
 .error { color: var(--bad); margin: .5rem 0 0; overflow-wrap: anywhere; }
 .error:empty { display: none; }
 .good { color: var(--good); }
-#offline { margin: 0; padding: .6rem 1.2rem; background: var(--bad); color: var(--bg); }
+#offline, #refused { margin: 0; padding: .6rem 1.2rem; background: var(--bad); color: var(--bg); }
 .job-top { display: flex; gap: .8rem; align-items: baseline; }
 .job-top strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .step { display: grid; grid-template-columns: 4rem minmax(80px, 1fr) minmax(12rem, auto); gap: .8rem; align-items: center; margin-top: .4rem; font-variant-numeric: tabular-nums; }

@@ -54,6 +54,11 @@ Les clips cochés, dans le dossier **INGEST** sauf si vous en choisissez un autr
 mêmes droits ; s'il existe déjà (à la racine ou dans « Médias »), il est utilisé. Une version de Theia sans cette fonction reçoit les clips dans « Médias ». Les autres fichiers (XML, vignettes, proxys de la caméra) sont copiés sur les disques mais pas envoyés. Le titre est
 « nom du déchargement - nom du fichier ».
 
+## Ce que Theia sait de ce poste
+
+Les administrateurs voient dans Theia le nom de l'ordinateur, son système, son adresse, la version de l'agent, et le nom, la taille et l'avancement des dix
+derniers déchargements. Ils peuvent couper sa connexion ; les copies sur vos disques continuent. Sans adresse de Theia, rien n'est transmis.
+
 ## En cas de problème
 
 | Message | Que faire |
@@ -65,7 +70,7 @@ mêmes droits ; s'il existe déjà (à la racine ou dans « Médias »), il est 
 | Input/output error | carte ou lecteur abîmé : essayez un autre lecteur, puis **Reprendre** |
 | destination absente | le disque de copie n'est pas branché |
 | place insuffisante | libérez de la place, puis **Reprendre** |
-| connexion à Theia expirée | reconnectez-vous dans **Réglages**, puis **Reprendre** |
+| connexion à Theia coupée ou expirée | un administrateur a coupé ce poste, ou l'accès a expiré : reconnectez-vous dans **Réglages**, puis **Reprendre** |
 | média envoyé, mais sa fiche n'a pas pu être remplie | le média est dans Theia ; demandez le droit de modifier, puis **Reprendre** |
 
 ## Ligne de commande

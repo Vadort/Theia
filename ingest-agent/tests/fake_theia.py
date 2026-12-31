@@ -15,6 +15,7 @@ class FakeTheia:
     def __init__(self):
         self.uploads, self.assets, self.parts_received, self.calls = {}, {}, [], []
         self.session, self.code, self.tokens = False, None, [{"id": "vieux", "prefix": "mam_pat_vieux", "revoked_at": None}]
+        self.agents, self.owner, self.origin = {}, None, []        # annonces reçues ; identifiant pris ; métadonnées posées par Theia
         self.fail = lambda method, path: None  # rend un code d'erreur, ou « drop » : traité, mais réponse perdue
         fake = self
 
@@ -92,6 +93,13 @@ class FakeTheia:
             up = {**json.loads(body), "id": str(uuid.uuid4()), "parts": {}}
             self.uploads[up["id"]] = up
             return 201, self.state(up)
+        if m := re.fullmatch(r"/ingest/agents/([\w-]+)", path):
+            if self.owner and m[1] == self.owner:
+                return 409, {"detail": "ce poste est lié à un autre compte"}
+            self.agents.setdefault(m[1], []).append(json.loads(body))
+            return 204, None
+        if method == "GET" and (m := re.fullmatch(r"/assets/([\w-]+)", path)):
+            return 200, {"custom_metadata": self.assets[m[1]].get("metadata") or self.origin}
         if m := re.fullmatch(r"/assets/([\w-]+)/metadata", path):
             self.assets[m[1]]["metadata"] = json.loads(body)["items"]
             return 200, {}

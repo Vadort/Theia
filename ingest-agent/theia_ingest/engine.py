@@ -230,7 +230,7 @@ class Engine:
                 raise Stopped
             if f["sha256"]:
                 continue
-            live = self.live[job["id"]] = {"file": f["path"], "phase": "copy", "bytes": 0, "total": f["size"] * (1 + len(roots))}
+            live = self.live[job["id"]] = {"file": f["path"], "phase": "copy", "bytes": 0, "size": f["size"], "total": f["size"] * (1 + len(roots))}
 
             def progress(phase: str, n: int, live=live) -> None:
                 live["phase"] = phase
@@ -302,7 +302,7 @@ class Engine:
                 raise
             except (TheiaError, copier.CopyError, OSError) as exc:
                 if getattr(exc, "status", 0) == 401:   # tous les fichiers suivants seraient refusés aussi
-                    raise TheiaError("connexion à Theia expirée : reconnectez-vous dans Réglages, puis cliquez sur Reprendre", 401) from exc
+                    raise TheiaError("connexion à Theia coupée ou expirée : reconnectez-vous dans Réglages, puis cliquez sur Reprendre", 401) from exc
                 problems += 1
                 self.store.update("files", f["id"], error=str(exc))
         return problems

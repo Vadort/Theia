@@ -10,6 +10,7 @@ from unittest import mock
 from tests.fake_theia import TOKEN, FakeTheia
 from theia_ingest import copier
 from theia_ingest.engine import Duplicate, Engine, Refused, slug
+from theia_ingest.presence import Presence, offload
 from theia_ingest.store import Store
 from theia_ingest.theia import Theia
 
@@ -217,6 +218,61 @@ class EngineTest(unittest.TestCase):
         for metadata in ([], {"a": 1}, {"a" * 65: "x"}):
             with self.assertRaises(Refused):
                 self.engine.create(str(self.card), "x", metadata=metadata)
+
+    def test_description_keeps_what_theia_wrote(self):
+        self.fake.origin = [{"key": "Origine", "value": "Agent d'ingest"}, {"key": "journaliste", "value": "x"}]
+        self.copied(metadata={"Journaliste": "Ana"})
+        self.engine.upload_next()
+        self.assertEqual(next(iter(self.fake.assets.values()))["metadata"], [{"key": "Journaliste", "value": "Ana"}, {"key": "Origine", "value": "Agent d'ingest"}])
+
+    def presence(self):
+        return Presence(self.engine, Theia(self.fake.url, TOKEN, timeout=5), self.tmp / "db")
+
+    def test_presence(self):
+        p = self.presence()
+        p.step()
+        p.step()                               # rien de neuf : pas de seconde annonce
+        self.assertEqual([a["offloads"] for a in self.fake.agents[p.id]], [[]])
+        n = self.copied(clips=["PRIVATE/M4ROOT/CLIP/C0001.MP4"])
+        p.step()
+        self.engine.upload_next()
+        p.step()
+        seen = [a["offloads"][0] for a in self.fake.agents[p.id][1:]]
+        self.assertEqual([(o["id"], o["state"], o["clips"], o["clips_sent"], o["percent"]) for o in seen], [(n, "sending", 1, 0, 0), (n, "sent", 1, 1, 100)])
+        self.assertEqual(next(iter(self.fake.assets.values()))["up"]["agent_id"], p.id)
+        self.assertEqual(self.presence().id, p.id)                             # même poste après un redémarrage
+
+    def test_presence_of_another_account_takes_a_new_id(self):
+        p = self.presence()
+        self.fake.owner = old = p.id
+        p.step()
+        self.assertNotEqual(p.id, old)
+        self.assertEqual(list(self.fake.agents), [p.id])
+        self.assertEqual(self.presence().id, p.id)
+
+    def test_presence_failures(self):
+        p = self.presence()
+        for code, refused in ((401, True), (404, False), (503, False)):
+            self.fake.fail = lambda m, path, code=code: code
+            p._next = 0
+            p.step()
+            self.assertEqual((p.refused, self.engine.theia.agent_id), (refused, None))
+            before = len(self.fake.calls)
+            p.step()                           # en panne : pas d'essai à chaque seconde
+            self.assertEqual(len(self.fake.calls), before)
+        self.fake.fail = lambda m, path: None
+        p._next = 0
+        p.step()
+        self.assertEqual((p.refused, self.engine.theia.agent_id), (False, p.id))
+
+    def test_presence_progress_and_states(self):
+        n = self.create()
+        row = {**self.store.summary()[0], "size": 1000, "copied": 500}
+        self.assertEqual(offload(row, {"bytes": 300, "total": 600, "size": 200})["percent"], 60)
+        for copy, upload, state in (("queued", "pending", "copying"), ("done", "none", "copied"), ("done", "waiting", "sending"), ("done", "failed", "failed"),
+                                    ("cancelled", "pending", "cancelled"), ("failed", "pending", "failed")):
+            self.assertEqual(offload({**row, "copy_state": copy, "upload_state": upload}, None)["state"], state)
+        self.assertTrue(n)
 
     def test_nothing_is_sent_unless_chosen(self):
         n = self.copied(clips=[])

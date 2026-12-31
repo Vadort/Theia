@@ -23,6 +23,7 @@ class Theia:
         self._https, self._host, self._port = parts.scheme == "https", parts.hostname, parts.port
         self._base, self._token, self._timeout = parts.path.rstrip("/"), token, timeout
         self._ingest: str | None = None
+        self.agent_id: str | None = None       # une fois ce poste connu de Theia
 
     def _call(self, method: str, path: str, body: bytes | dict | list | None = None) -> object:
         headers = {"Accept": "application/json", "User-Agent": "theia-ingest"}
@@ -118,6 +119,8 @@ class Theia:
 
     def start(self, title: str, filename: str, size: int, folder: str | None) -> dict:
         body = {"title": title, "filename": filename, "size_bytes": size}
+        if self.agent_id:
+            body["agent_id"] = self.agent_id
         return self._call("POST", "/uploads", {**body, "folder_id": folder} if folder else body)
 
     def state(self, upload: str) -> dict:
@@ -133,4 +136,10 @@ class Theia:
         self._call("DELETE", f"/uploads/{quote(upload)}")
 
     def describe(self, asset: str, items: dict[str, str]) -> None:
-        self._call("PUT", f"/assets/{quote(asset)}/metadata", {"items": [{"key": k, "value": v} for k, v in items.items()]})
+        """Ajoute à la fiche. Theia remplace la liste entière : ce qui y est déjà (origine, ajouts d'un workflow) est renvoyé avec."""
+        path, new = f"/assets/{quote(asset)}", {k.casefold() for k in items}
+        kept = [i for i in self._call("GET", path).get("custom_metadata") or [] if i["key"].casefold() not in new]
+        self._call("PUT", f"{path}/metadata", {"items": [{"key": k, "value": v} for k, v in items.items()] + kept})
+
+    def announce(self, agent: str, body: dict) -> None:
+        self._call("PUT", f"/ingest/agents/{quote(agent)}", body)

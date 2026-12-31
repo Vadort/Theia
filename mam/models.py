@@ -1347,6 +1347,24 @@ class MosObject(Base):
     print: Mapped[str] = mapped_column(String(64))
 
 
+class IngestAgent(Base):
+    """Poste où tourne l'agent d'ingest (mam.api.ingest_agent_routes). `offloads` : ses déchargements en cours et les derniers."""
+
+    __tablename__ = "ingest_agents"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_tokens.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(100))
+    platform: Mapped[str] = mapped_column(String(100))
+    version: Mapped[str] = mapped_column(String(32))
+    ip: Mapped[str | None] = mapped_column(String(64))
+    offloads: Mapped[list] = mapped_column(JSON)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    killed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))      # connexion coupée par un administrateur
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ChunkedUpload(Base):
     """Envoi par morceaux en cours (mam.api.chunked_uploads) ; l'identifiant devient celui du média."""
 
@@ -1361,6 +1379,7 @@ class ChunkedUpload(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     part_size: Mapped[int] = mapped_column(Integer)
     s3_id: Mapped[str] = mapped_column(String(1024))
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ingest_agents.id", ondelete="SET NULL", name="fk_chunked_uploads_agent_id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

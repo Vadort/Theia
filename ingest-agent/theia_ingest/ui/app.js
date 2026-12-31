@@ -319,6 +319,7 @@ $("settings-form").onsubmit = async (e) => {
 async function refresh() {
   state = await api("/api/state");
   $("offline").hidden = true;
+  $("refused").hidden = !state.refused;
   $("work").hidden = $("open-settings").hidden = Boolean(state.setup);
   if (state.setup) {
     $("where").textContent = "Premier réglage";
