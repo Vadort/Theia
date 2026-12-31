@@ -84,8 +84,8 @@ Le résultat est dans `dist/`. Les paquets macOS bêta se font sans Mac :
 `packaging/macos/build-beta.sh`. Pour que Theia le propose au téléchargement, remplacez l'ancien fichier dans `mam/integrations/ingest-agent/` ; un test vérifie
 que la version correspond à celle du code. `python packaging/smoke.py PROGRAMME` lance un programme installé et lui fait décharger une fausse carte.
 
-Le modèle `packaging/github-actions.yml` fait tout cela sur les quatre cibles. Pour l'activer, copiez-le dans `.github/workflows/ingest-agent.yml`, à la
-racine du dépôt. Il se lance ensuite à la main : onglet **Actions** sur GitHub, **Run workflow**. Les installeurs sont joints à l'exécution.
+Le workflow `.github/workflows/ingest-agent.yml` fait tout cela sur les quatre cibles, et essaie chaque paquet. Il se lance à la main : onglet **Actions** sur
+GitHub, **Run workflow**. Les installeurs sont joints à l'exécution.
 Version de l'agent : `__version__` dans `theia_ingest/__init__.py`.
 
 Signature : `packaging/macos/build.sh` accepte `CODESIGN_APP` et `CODESIGN_PKG` (compte développeur Apple requis ; la notarisation reste à
