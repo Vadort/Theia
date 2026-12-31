@@ -19,14 +19,14 @@ Une **place FFmpeg**, dans cette page, est l'une des places de la limite globale
 
 ## Cartes caméra : l'agent d'ingest
 
-L'[agent d'ingest](../ingest-agent/README.md) s'installe sur le poste où l'on branche les cartes (Windows, macOS, Linux). On s'y connecte avec son compte
+L'[agent d'ingest](../ingest-agent/README.md) s'installe sur le poste où l'on branche les cartes (Windows, Linux). On s'y connecte avec son compte
 Theia. Il copie la carte sur des disques en vérifiant chaque fichier, laisse visionner les clips, et envoie seulement ceux qui sont cochés.
 
 Ils arrivent dans **INGEST**, créé dans « Médias » au premier envoi avec les mêmes droits. Un dossier INGEST déjà présent, à la racine ou dans « Médias »,
 est utilisé.
 
-**Installer l'agent** : **Mon compte → Agent d'ingest**, ou Paramètres → Échanges → Postes d'ingest pour les administrateurs. Les installeurs Windows, Linux
-et macOS (bêta) sont livrés avec Theia : rien à chercher ailleurs, même sans Internet.
+**Installer l'agent** : **Mon compte → Agent d'ingest**, ou Paramètres → Échanges → Postes d'ingest pour les administrateurs. Les installeurs Windows et
+Linux sont livrés avec Theia : rien à chercher ailleurs, même sans Internet.
 
 **Suivre les postes** (administrateurs) : **Paramètres → Échanges → Postes d'ingest** montre chaque ordinateur, son compte, son adresse, la version de
 l'agent, s'il est connecté, et la carte en cours. **Kill** coupe sa connexion : son accès est révoqué tout de suite et l'envoi en cours s'arrête, les

@@ -137,8 +137,8 @@ Première version publique, en préparation (0.1.0).
 - Priorité modifiable par job ; places FFmpeg données par priorité, puis par ordre d'arrivée
 - Comptes, groupes, annuaire AD/LDAP, tokens d'API, audit
 - Déploiement Docker Compose ou Swarm (HTTPS), supervision Grafana, réplique et sauvegardes de la base
-- Agent d'ingest (`ingest-agent/`) pour Windows, macOS et Linux : cartes caméra copiées et vérifiées, aperçu des rushes, connexion avec son compte Theia,
+- Agent d'ingest (`ingest-agent/`) pour Windows et Linux : cartes caméra copiées et vérifiées, aperçu des rushes, connexion avec son compte Theia,
   envoi des seuls clips choisis dans le dossier INGEST, créé au besoin (`POST /folders/ingest`)
 - Postes d'ingest dans Paramètres → Échanges : ordinateurs connectés, carte en cours, bouton Kill ; événements au journal d'audit et dans les logs ; poste
   d'origine sur la fiche des clips
-- Installeurs Windows, Linux et macOS (bêta) de l'agent d'ingest à télécharger dans Mon compte et dans Paramètres → Postes d'ingest
+- Installeurs Windows et Linux de l'agent d'ingest à télécharger dans Mon compte et dans Paramètres → Postes d'ingest

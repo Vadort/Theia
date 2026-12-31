@@ -47,7 +47,7 @@ et des traitements FFmpeg isolés.
 
 - Ingest **SRT** et **RTMP / RTMPS** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
 - Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
-- **[Agent d'ingest](ingest-agent/README.md)** (Windows, macOS, Linux) : décharge les cartes caméra avec copie vérifiée, aperçu des rushes, et envoie
+- **[Agent d'ingest](ingest-agent/README.md)** (Windows, Linux) : décharge les cartes caméra avec copie vérifiée, aperçu des rushes, et envoie
   les clips choisis dans le dossier INGEST
 - **Send to** : livraison au playout au profil PAD, avec rapport de conformité
 - **Archivage** vers SFTP, FTP, S3 ou un NAS, restauration complète ou d'un seul extrait

@@ -1,6 +1,6 @@
 # Installation
 
-Téléchargez l'installeur depuis Theia : **Mon compte → Agent d'ingest** (Windows, Linux, et macOS en bêta).
+Téléchargez l'installeur depuis Theia : **Mon compte → Agent d'ingest** (Windows et Linux).
 
 ## Windows
 
@@ -12,9 +12,9 @@ qu'un fichier que vous avez construit ou reçu de votre administrateur.
 
 Désinstaller : **Paramètres → Applications**.
 
-## macOS (bêta)
+## macOS (non essayé, non fourni)
 
-Prenez le paquet **Apple Silicon** (M1 et suivants) ou **Intel**. Décompressez-le, puis dans Terminal : `sh`, une espace, glissez-y `install.sh`, Entrée.
+Aucun paquet macOS n'est proposé par Theia. Pour essayer, construisez-le avec `packaging/macos/build-beta.sh`, puis prenez le paquet **Apple Silicon** (M1 et suivants) ou **Intel**. Décompressez-le, puis dans Terminal : `sh`, une espace, glissez-y `install.sh`, Entrée.
 L'app va dans le dossier Applications de votre compte et démarre avec votre session. À la première carte, macOS demande l'accès aux volumes amovibles :
 acceptez, sinon les cartes sont illisibles.
 
@@ -84,7 +84,7 @@ Le résultat est dans `dist/`. Les paquets macOS bêta se font sans Mac :
 `packaging/macos/build-beta.sh`. Pour que Theia le propose au téléchargement, remplacez l'ancien fichier dans `mam/integrations/ingest-agent/` ; un test vérifie
 que la version correspond à celle du code. `python packaging/smoke.py PROGRAMME` lance un programme installé et lui fait décharger une fausse carte.
 
-Le workflow `.github/workflows/ingest-agent.yml` fait tout cela sur les quatre cibles, et essaie chaque paquet. Il se lance à la main : onglet **Actions** sur
+Le workflow `.github/workflows/ingest-agent.yml` fait tout cela pour Windows et Linux, et essaie chaque paquet. Il se lance à la main : onglet **Actions** sur
 GitHub, **Run workflow**. Les installeurs sont joints à l'exécution.
 Version de l'agent : `__version__` dans `theia_ingest/__init__.py`.
 

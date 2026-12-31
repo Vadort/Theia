@@ -18,7 +18,6 @@ vérifie chaque copie, puis envoie les médias à Theia.
 | Système | Fichier | |
 |---|---|---|
 | Windows 10 et 11 | `theia-ingest-…-windows-x64-setup.exe` | double-clic |
-| macOS | `theia-ingest-…-macos-arm64.pkg` (Apple Silicon) ou `…-x86_64.pkg` (Intel) | double-clic |
 | Linux | `theia-ingest-…-linux-x86_64.tar.gz` | extraire, puis `./install.sh` |
 
 Détails, mise à jour, désinstallation et construction : **[docs/installation.md](docs/installation.md)**.
